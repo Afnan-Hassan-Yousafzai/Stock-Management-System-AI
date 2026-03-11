@@ -1,0 +1,163 @@
+{% extends "layout.html" %}
+{% block content %}
+
+<link rel="stylesheet" href="{{ url_for('static', filename='css/edit_data_style.css') }}">
+
+<div class="container mt-4 animate-fade">
+    <div class="card status-card shadow-sm mb-4">
+        <div class="accuracy-header d-flex justify-content-between align-items-center {{ 'bg-success text-white' if accuracy >= 90 else 'bg-warning text-dark' }}">
+            <span><i class="bi bi-cpu-fill me-2"></i>AI Vision Analysis</span>
+            <span class="badge bg-white {{ 'text-success' if accuracy >= 90 else 'text-warning' }} px-3 py-2 rounded-pill">
+                {{ 'VERIFIED' if accuracy >= 90 else 'MANUAL REVIEW REQUIRED' }}
+            </span>
+        </div>
+        <div class="card-body p-4">
+            <div class="d-flex justify-content-between align-items-end mb-3">
+                <div>
+                    <h2 class="fw-800 mb-0">{{ accuracy }}%</h2>
+                    <p class="text-muted small mb-0">Extraction Confidence</p>
+                </div>
+                <div class="text-end">
+                    <div class="text-danger fw-bold small mb-1" id="error-warning" style="display: none;">
+                        <i class="bi bi-exclamation-triangle-fill me-1"></i> Math mismatch! Check RED rows or Landed Costs.
+                    </div>
+                    <div class="text-warning fw-bold small mb-1" id="orange-warning" style="display: none;">
+                        <i class="bi bi-lightbulb-fill me-1"></i> New items found! (Orange rows)
+                    </div>
+                </div>
+            </div>
+            <div class="progress-wrapper">
+                <div id="accuracy-bar" data-score="{{ accuracy }}" class="progress-fill {{ 'bg-success' if accuracy >= 90 else 'bg-warning' }}" style="width: 0%"></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card table-card shadow-lg overflow-hidden">
+        <div class="card-header bg-white py-4 px-4 d-flex justify-content-between align-items-center border-0">
+            <div>
+                <h5 class="fw-800 mb-0 text-dark">Confirm Extracted Items</h5>
+                <p class="text-muted small mb-0">Link <b class="text-warning">Orange</b> rows to existing stock.</p>
+            </div>
+            <div class="btn-group">
+                <button type="button" class="btn btn-outline-danger btn-sm px-3" onclick="modernClearTable()">Clear All</button>
+                <button type="button" class="btn btn-dark btn-sm px-3" onclick="addRow()">Add Item</button>
+            </div>
+        </div>
+
+        <div class="card-body p-0">
+            <form action="/calculate" method="POST" id="confirmForm">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0" id="itemsTable">
+                        <thead>
+                            <tr>
+                                <th class="ps-4" style="width: 60px;">ID</th> 
+                                <th>Product Name / Alias Mapping</th>
+                                <th style="width: 120px;">Qty</th>
+                                <th style="width: 150px;">Unit Price ($)</th>
+                                <th style="width: 150px;">Total ($)</th> 
+                                <th class="text-center" style="width: 50px;"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in items %}
+                            <tr class="item-row" data-name-status="{{ item.status }}">
+                                <td class="ps-4 row-number fw-800 text-muted small">{{ loop.index }}</td>
+                                <td>
+                                    <input type="hidden" name="original_names[]" value="{{ item.name }}">
+                                    <input type="text" name="item_names[]" list="products-list" 
+                                        class="form-control item-name-input" 
+                                        value="{{ item.name }}" 
+                                        onchange="handleNameMapping(this)" required>
+                                </td>
+                                <td><input type="number" step="any" name="item_qtys[]" class="form-control qty-input" value="{{ item.qty }}" oninput="calculateRowTotal(this)" required></td>
+                                <td><input type="number" step="any" name="item_prices[]" class="form-control price-input" value="{{ item.price }}" oninput="calculateRowTotal(this)" required></td>
+                                <td><input type="number" step="any" name="item_totals[]" class="form-control total-input fw-bold" value="{{ item.total }}" readonly></td>
+                                <td class="text-center pe-3">
+                                    <button type="button" class="btn btn-link text-danger p-0" onclick="removeRow(this)">
+                                        <i class="bi bi-x-circle-fill"></i>
+                                    </button>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+
+                <datalist id="products-list">
+                    {% for name in all_products %}
+                    <option value="{{ name }}">
+                    {% endfor %}
+                </datalist>
+
+                <div class="p-4 bg-light border-top">
+                    <div class="d-flex justify-content-between align-items-center mb-4 p-3 bg-white rounded-3 border">
+                        <div>
+                            <span class="text-muted small d-block">AI GRAND TOTAL (DOC)</span>
+                            <span class="fw-800 text-dark h5 mb-0" id="ai-grand-total">{{ total_ttc_ai | default(0) }}</span>
+                            <span class="text-muted small">USD / DH</span>
+                        </div>
+                        <div class="text-end">
+                            <span class="text-muted small d-block">CALCULATED RECONCILIATION</span>
+                            <span class="fw-800 text-danger h5 mb-0" id="calc-sum">0.00 DH</span>
+                        </div>
+                    </div>
+
+                    <h6 class="fw-800 text-dark mb-4 text-uppercase small"><i class="bi bi-calculator me-2"></i>Landed Cost Factors (Input in MAD except Freight)</h6>
+                    
+                    <div class="row g-3">
+                        <div class="col-md-3">
+                            <label class="small fw-bold text-muted text-uppercase">Freight (A)</label>
+                            <div class="input-group">
+                                <input type="number" step="0.01" name="freight_a" class="form-control fw-bold" 
+                                    value="{{ freight | default(0) }}" oninput="updateCalculatedSum()">
+                                <select name="freight_currency" class="form-select bg-light" style="max-width: 85px;" onchange="updateCalculatedSum()">
+                                    <option value="USD" selected>USD</option>
+                                    <option value="MAD">MAD</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="col-md-2">
+                            <label class="small fw-bold text-muted text-uppercase">Logistics (B)</label>
+                            <input type="number" step="0.01" name="logistics_b" class="form-control fw-bold" 
+                                value="{{ logistics | default(0) }}" oninput="updateCalculatedSum()">
+                        </div>
+
+                        <div class="col-md-2">
+                            <label class="small fw-bold text-muted text-uppercase">Customs (C)</label>
+                            <input type="number" step="0.01" name="douane_c" class="form-control fw-bold" 
+                                value="{{ douane | default(0) }}" oninput="updateCalculatedSum()">
+                        </div>
+
+                        <div class="col-md-2">
+                            <label class="small fw-bold text-muted text-uppercase">TVA (VAT)</label>
+                            <input type="number" step="0.01" name="tva" class="form-control border-primary-subtle fw-bold text-primary" 
+                                value="{{ tva | default(0) }}" oninput="updateCalculatedSum()">
+                        </div>
+
+                        <div class="col-md-1">
+                            <label class="small fw-bold text-muted text-uppercase">Taxes</label>
+                            <input type="number" step="0.01" name="other_taxes" class="form-control fw-bold" 
+                                value="{{ other_taxes | default(0) }}" oninput="updateCalculatedSum()">
+                        </div>
+
+                        <div class="col-md-2">
+                            <label class="small fw-bold text-primary text-uppercase">Ex. Rate (USD→MAD)</label>
+                            <input type="number" step="0.0001" name="exchange_rate" class="form-control border-primary fw-bold" 
+                                value="{{ ex_rate | default(10.5) }}" oninput="updateCalculatedSum()">
+                        </div>
+                    </div>
+
+                    <div class="mt-5">
+                        <button type="submit" class="calc-btn w-100 shadow-lg py-3">
+                            <i class="bi bi-shield-check me-2"></i> Finalize Stock & Save Landed Costs
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/edit_data_script.js') }}"></script>
+{% endblock %}

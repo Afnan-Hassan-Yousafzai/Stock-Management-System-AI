@@ -1,0 +1,104 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="container animate-fade py-4">
+    <div class="d-flex justify-content-between align-items-center mb-5 pb-3 border-bottom">
+        <div>
+            <h2 class="fw-900 text-dark mb-1"><i class="bi bi-robot text-success me-2"></i>Auto-Match Review</h2>
+            <p class="text-muted small mb-0">Please verify the proposed stock deductions before generating invoices.</p>
+        </div>
+        <a href="/" class="btn btn-light border shadow-sm fw-bold px-4 rounded-pill">
+            <i class="bi bi-x-circle me-2 text-danger"></i>Cancel
+        </a>
+    </div>
+
+    <form id="finalizeForm" action="/finalize_bank_invoices" method="POST">
+        {% for op in actions %}
+        <div class="card shadow-lg border-0 mb-5 overflow-hidden" style="border-radius: 24px;">
+            <div class="card-header bg-dark text-white p-4 border-0">
+                <div class="d-flex justify-content-between align-items-center">
+                    <div>
+                        <span class="badge bg-secondary mb-2 rounded-pill px-3 py-2"><i class="bi bi-bank me-2"></i>Bank Entry</span>
+                        <h5 class="fw-bold mb-0 text-uppercase letter-spacing-1">{{ op.original_op.description }}</h5>
+                        <small class="text-light opacity-75"><i class="bi bi-calendar-event me-1"></i> {{ op.original_op.date }}</small>
+                    </div>
+                    <div class="text-end">
+                        <h3 class="fw-900 text-success mb-0">{{ "{:,.2f}".format(op.original_op.amount) }} <span class="fs-6 text-light">MAD</span></h3>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="card-body bg-white p-4">
+                <h6 class="text-muted fw-bold text-uppercase mb-4"><i class="bi bi-diagram-2 me-2"></i>Proposed Invoices & Stock Deductions</h6>
+                
+                <div class="row g-4">
+                    {% for split in op.splits %}
+                    <div class="col-md-6 col-lg-4">
+                        <div class="border rounded-4 p-0 h-100 bg-light overflow-hidden shadow-sm" style="transition: all 0.3s; border-color: #e2e8f0 !important;">
+                            <div class="bg-white p-3 border-bottom d-flex justify-content-between align-items-center">
+                                <span class="fw-bold text-dark"><i class="bi bi-receipt-cutoff text-primary me-2"></i>Part {{ loop.index }}</span>
+                                <span class="badge bg-primary rounded-pill fs-6">{{ "{:,.2f}".format(split.amount) }} DH</span>
+                            </div>
+                            
+                            <div class="p-3">
+                                <table class="table table-sm table-borderless mb-0 align-middle">
+                                    <thead>
+                                        <tr class="text-muted small text-uppercase" style="border-bottom: 2px dashed #cbd5e1;">
+                                            <th>Article</th>
+                                            <th class="text-center">Qty</th>
+                                            <th class="text-end">Price HT</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {% for item in split['items'] %}
+                                        <tr>
+                                            <td class="fw-bold text-dark small">{{ item.name }}</td>
+                                            <td class="text-center"><span class="badge bg-dark rounded-pill">{{ item.qty }}</span></td>
+                                            <td class="text-end text-muted small">{{ "{:,.2f}".format(item.price_ht) }}</td>
+                                        </tr>
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        <input type="hidden" name="op_data[]" value='{{ op | tojson }}'>
+        {% endfor %}
+
+        <div class="text-center mt-5 mb-5 pb-5">
+            <button type="button" onclick="confirmGeneration()" class="btn btn-success btn-lg px-5 py-3 shadow-lg fw-900 text-uppercase" style="border-radius: 50px; font-size: 1.1rem; transition: transform 0.2s;">
+                <i class="bi bi-check2-all me-2 fs-4 align-middle"></i> Approve & Generate Invoices
+            </button>
+        </div>
+    </form>
+</div>
+
+<script>
+function confirmGeneration() {
+    Swal.fire({
+        title: 'Approve Invoices?',
+        text: "This will deduct stock and generate final PAID invoices. You cannot undo this!",
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonColor: '#22c55e',
+        cancelButtonColor: '#64748b',
+        confirmButtonText: 'Yes, Generate Now!',
+        cancelButtonText: 'Review Again',
+        borderRadius: '20px'
+    }).then((result) => {
+        if (result.isConfirmed) {
+            Swal.fire({
+                title: 'Processing...',
+                text: 'Generating invoices and crunching numbers!',
+                allowOutsideClick: false,
+                didOpen: () => { Swal.showLoading() }
+            });
+            document.getElementById('finalizeForm').submit();
+        }
+    })
+}
+</script>
+{% endblock %}

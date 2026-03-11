@@ -1,0 +1,8 @@
+Flask
+Flask-Login
+google-generativeai
+reportlab
+pandas
+numpy
+Werkzeug
+Jinja2

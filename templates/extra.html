@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>Facture - FOIS 5</title>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <style>
+        :root { 
+            --primary: #0f172a;    /* Primary brand dark tone used for major headings and emphasis. */
+            --accent: #334155;     /* Secondary slate tone used for supporting visual hierarchy. */
+            --highlight: #3b82f6;  /* Accent blue used for subtle brand highlights. */
+            --text-main: #1e293b;
+            --text-muted: #64748b;
+            --bg-light: #f8fafc;
+        }
+        
+        * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        
+        body { 
+            font-family: 'Plus Jakarta Sans', sans-serif; 
+            margin: 0; padding: 40px 0; 
+            background-color: #f1f5f9; 
+            color: var(--text-main);
+        }
+/* Reduce invoice container top padding to pull primary content higher on the page. */
+        #invoice {
+            width: 210mm;
+            margin: 0 auto;
+            background: #fff;
+            padding: 10mm 20mm 20mm 20mm; /* Top spacing reduced from 20mm to 10mm to tighten first-page layout. */
+            min-height: auto;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.05);
+        }
+
+        /* Header section layout: company block on left and invoice metadata on right. */
+        .header-table { 
+            width: 100%; 
+            margin-bottom: 25px; /* Keep compact spacing so table content begins earlier on the page. */
+            border-bottom: 2px solid #f1f5f9;
+            padding-bottom: 15px;
+        }
+        .brand h1 { 
+            font-weight: 800; 
+            font-size: 2.2rem; 
+            margin: 0; /* Remove extra heading margin for cleaner vertical alignment. */
+            line-height: 1; /* Tighten line height to keep brand mark visually compact. */
+            color: var(--primary); 
+            letter-spacing: -1.5px; 
+        }
+        .brand p { color: var(--text-muted); font-size: 0.8rem; margin: 4px 0; }
+        
+        .meta { text-align: right; }
+        .meta h2 { color: var(--primary); font-weight: 700; font-size: 1.4rem; margin: 0; text-transform: uppercase; letter-spacing: 1px; }
+        .ref-badge { display: inline-block; background: var(--bg-light); padding: 5px 12px; border-radius: 6px; font-weight: 700; font-size: 0.9rem; margin-top: 8px; border: 1px solid #e2e8f0; }
+
+        /* Billing information row styling for client and payment context. */
+        .info-table { width: 100%; margin-bottom: 35px; }
+        .info-box h6 { text-transform: uppercase; font-weight: 700; font-size: 0.65rem; color: var(--text-muted); margin: 0 0 8px 0; letter-spacing: 1px; }
+        .info-box p { margin: 0; font-weight: 600; font-size: 1rem; color: var(--primary); }
+
+        /* Items table styling with clear hierarchy and print-friendly readability. */
+        .items-table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
+        .items-table th { 
+            background: var(--bg-light); 
+            color: var(--primary); 
+            font-size: 0.7rem; 
+            text-transform: uppercase; 
+            padding: 12px 15px; 
+            text-align: left; 
+            border-bottom: 2px solid #e2e8f0;
+            letter-spacing: 0.5px;
+        }
+        .items-table td { padding: 15px; border-bottom: 1px solid #f1f5f9; font-size: 0.9rem; }
+        .text-right { text-align: right; }
+
+        /* Totals block aligned to the right for accounting-style invoice layout. */
+        .totals-wrapper { display: flex; justify-content: flex-end; margin-bottom: 40px; }
+        .totals-table { width: 260px; border-collapse: collapse; }
+        .totals-table td { padding: 8px 0; font-size: 0.9rem; }
+        .grand-total-row td { 
+            padding-top: 15px; 
+            border-top: 2px solid var(--primary);
+            font-weight: 800; 
+            font-size: 1.1rem; 
+            color: var(--primary);
+        }
+
+        /* Signature and stamp placeholders for manual validation workflows. */
+        .sig-table { width: 100%; margin-top: 20px; }
+        .stamp-box { height: 100px; border: 1px solid #e2e8f0; background: var(--bg-light); border-radius: 8px; margin-top: 10px; }
+        .sig-label { font-size: 0.7rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; }
+
+        /* Footer area for legal/company text and amount-in-words summary. */
+        .footer { margin-top: 40px; border-top: 1px solid #f1f5f9; padding-top: 20px; text-align: center; font-size: 0.7rem; color: var(--text-muted); line-height: 1.6; }
+
+        /* On-screen action controls (hidden when printed/exported). */
+        .no-print { position: fixed; top: 20px; right: 20px; z-index: 1000; display: flex; gap: 10px; }
+        .btn { padding: 12px 24px; border-radius: 10px; font-weight: 700; cursor: pointer; border: none; font-size: 0.85rem; transition: all 0.2s; }
+        .btn-pdf { background: var(--primary); color: white; }
+        .btn-pdf:hover { background: #1e293b; transform: translateY(-1px); }
+        .btn-back { background: white; color: var(--primary); border: 1px solid #e2e8f0; }
+    </style>
+</head>
+<body>
+
+    <div class="no-print">
+        <button onclick="generatePDF()" class="btn btn-pdf">Download PDF</button>
+        <button onclick="window.history.back()" class="btn btn-back">Back</button>
+    </div>
+
+    <div id="invoice">
+        <table class="header-table">
+            <tr>
+                <td class="brand">
+                    <h1>FOIS<span style="color:var(--highlight)">5</span></h1>
+                    <p>N° 123 Rue de la Business, 20000 Casablanca</p>
+                    <p>ICE: 001234567890123 | IF: 40123456</p>
+                </td>
+                <td class="meta">
+                    <h2>Facture</h2>
+                    <div class="ref-badge">#{{ batch['ref_number'] }}</div>
+                    <p style="margin-top: 10px; color: var(--text-muted);">Date: {{ batch['date'] }}</p>
+                </td>
+            </tr>
+        </table>
+
+        <table class="info-table">
+            <tr>
+                <td class="info-box" style="width: 50%;">
+                    <h6>Client:</h6>
+                    <p>{{ batch['client_name']|default('Rapport Mensuel') }}</p>
+                </td>
+                <td class="info-box" style="width: 50%; text-align: right;">
+                    <h6>Paiement:</h6>
+                    <p>Virement bancaire / Espèces</p>
+                </td>
+            </tr>
+        </table>
+
+        <table class="items-table">
+            <thead>
+                <tr>
+                    <th>Désignation</th>
+                    <th class="text-right">Quantité</th>
+                    <th class="text-right">Prix Unitaire</th>
+                    <th class="text-right">Total (MAD)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in batch['items'] %}
+                <tr>
+                    <td style="font-weight: 600;">{{ item['item_name'] }}</td>
+                    <td class="text-right">{{ item['quantity_sold'] }}</td>
+                    <td class="text-right">{{ "{:,.2f}".format(item['cost_mad']) }}</td>
+                    <td class="text-right" style="font-weight: 700;">{{ "{:,.2f}".format(item['quantity_sold'] * item['cost_mad']) }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        <div style="page-break-inside: avoid;">
+            <div class="totals-wrapper">
+                <table class="totals-table">
+                    <tr>
+                        <td style="color: var(--text-muted);">Total HT</td>
+                        <td class="text-right">{{ "{:,.2f}".format(batch['total_ht']) }} DH</td>
+                    </tr>
+                    <tr>
+                        <td style="color: var(--text-muted);">TVA (20%)</td>
+                        <td class="text-right">{{ "{:,.2f}".format(batch['tva']) }} DH</td>
+                    </tr>
+                    <tr class="grand-total-row">
+                        <td>TOTAL TTC</td>
+                        <td class="text-right">{{ "{:,.2f}".format(batch['total_ttc']) }} DH</td>
+                    </tr>
+                </table>
+            </div>
+
+            <table class="sig-table">
+                <tr>
+                    <td style="width: 45%;"><div class="sig-label">SIGNATURE DU CLIENT</div><div class="stamp-box"></div></td>
+                    <td style="width: 10%;"></td>
+                    <td style="width: 45%;"><div class="sig-label">Cachet FOIS 5</div><div class="stamp-box"></div></td>
+                </tr>
+            </table>
+        </div>
+
+        <div class="footer">
+            <p>Arrêté la présente facture à la somme de: <strong>{{ batch['total_ttc_words']|default('Voir montant TTC ci-dessus') }} Dirhams</strong></p>
+            <p style="margin-top: 8px;">FOIS 5 SARL AU | Capital: 100.000 DH | RC: 123456 | Casablanca, Maroc</p>
+        </div>
+    </div>
+
+    <script>
+        function generatePDF() {
+            const element = document.getElementById('invoice');
+            const opt = {
+                margin: [10, 0, 10, 0],
+                filename: 'Facture_{{ batch["ref_number"] }}.pdf',
+                image: { type: 'jpeg', quality: 0.98 },
+                html2canvas: { scale: 3, useCORS: true, letterRendering: true },
+                jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+                pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
+            };
+            html2pdf().from(element).set(opt).save();
+        }
+    </script>
+</body>
+</html>

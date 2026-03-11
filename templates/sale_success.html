@@ -1,0 +1,64 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="container py-5 text-center">
+    <div class="card shadow-lg p-5 border-0 rounded-4 animate-fade" style="background: white;">
+        <div class="mb-4">
+            <div class="swal2-icon swal2-success swal2-icon-show" style="display: flex;">
+                <div class="swal2-success-circular-line-left" style="background-color: rgb(255, 255, 255);"></div>
+                <span class="swal2-success-line-tip"></span> <span class="swal2-success-line-long"></span>
+                <div class="swal2-success-ring"></div> <div class="swal2-success-fix" style="background-color: rgb(255, 255, 255);"></div>
+                <div class="swal2-success-circular-line-right" style="background-color: rgb(255, 255, 255);"></div>
+            </div>
+        </div>
+
+        <h2 class="fw-800 text-dark">Sale Confirmed !</h2>
+        <p class="text-muted fs-5">Total splitted into <strong>{{ invoices|length }}</strong> invoices for compliance.</p>
+        
+        <div class="alert alert-info border-0 rounded-3 shadow-sm d-inline-block px-4">
+            <i class="bi bi-info-circle-fill me-2"></i> 
+            If popups are blocked, please click the buttons below manually.
+        </div>
+
+        <div class="d-grid gap-3 col-md-6 mx-auto mt-4">
+            {% for inv_no in invoices %}
+            <a href="/view_invoice/{{ inv_no }}" target="_blank" class="btn btn-outline-danger btn-lg rounded-3 fw-bold py-3 invoice-link">
+                <i class="bi bi-file-earmark-pdf-fill me-2"></i> Download {{ inv_no }}
+            </a>
+            {% endfor %}
+            
+            <hr class="my-3">
+            
+            <a href="/" class="btn btn-dark btn-lg rounded-3 py-3">
+                <i class="bi bi-house-door-fill me-2"></i> Return to Dashboard
+            </a>
+        </div>
+    </div>
+</div>
+
+
+
+<script>
+window.onload = function() {
+    // 1) Collect all generated invoice links shown on the success page.
+    const links = document.querySelectorAll('.invoice-link');
+    
+    // 2) Delay opening slightly so the page is fully interactive before launching tabs.
+    setTimeout(() => {
+        links.forEach((link, index) => {
+            // Add spacing between tab openings to reduce popup blocking by the browser.
+            setTimeout(() => {
+                window.open(link.href, '_blank');
+            }, index * 800); 
+        });
+    }, 1000);
+}
+</script>
+
+<style>
+    /* Style tuning for the success icon ring animation displayed after sale completion. */
+    .swal2-icon.swal2-success .swal2-success-ring {
+        position: absolute; z-index: 2; top: -0.25em; left: -0.25em; box-sizing: content-box;
+        width: 100%; height: 100%; border: 0.25em solid rgba(165, 220, 134, 0.3); border-radius: 50%;
+    }
+</style>
+{% endblock %}

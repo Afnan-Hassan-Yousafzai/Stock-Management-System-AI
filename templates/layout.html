@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FOIS 5 | Enterprise Management</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⬠</text></svg>">
+    
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;600;700;800&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --fois-red: #ef4444;
+            --fois-dark: #0f172a;
+            --glass-bg: rgba(255, 255, 255, 0.98);
+            --shadow-premium: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+        }
+
+        body { 
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background-color: #f1f5f9; 
+            color: #1e293b;
+            margin-bottom: 50px;
+        }
+
+        /* Navbar and brand identity styling: glass effect, spacing, and premium visual hierarchy. */
+        .navbar { 
+            background: var(--glass-bg) !important;
+            backdrop-filter: blur(12px);
+            border-bottom: 1px solid #e2e8f0;
+            padding: 12px 0;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+        }
+
+        .navbar-brand { 
+            font-weight: 800 !important;
+            font-size: 1.6rem;
+            letter-spacing: -1px;
+        }
+        .brand-5 { font-weight: 900; color: var(--fois-red); }
+
+        .brand-icon-box {
+            background: var(--fois-dark); 
+            color: white; 
+            border-radius: 10px; 
+            width: 40px; 
+            height: 40px; 
+            display: flex; 
+            align-items: center; 
+            justify-content: center; 
+            margin-right: 12px; 
+            box-shadow: 0 4px 10px rgba(15,23,42,0.3);
+        }
+
+        /* Primary navigation link styling: hover/active states and motion feedback. */
+        .nav-link {
+            border-radius: 8px;
+            transition: all 0.2s;
+            color: #475569 !important;
+        }
+        .nav-link:hover {
+            background-color: #f8fafc;
+            color: var(--fois-dark) !important;
+            transform: translateY(-1px);
+        }
+        .nav-link.active {
+            background-color: #f8fafc;
+            color: var(--fois-dark) !important;
+            box-shadow: inset 0 -2px 0 var(--fois-red);
+        }
+
+        /* User profile dropdown styling: avatar, trigger, and interaction polish. */
+        .user-dropdown-toggle {
+            cursor: pointer;
+            padding: 6px 12px 6px 6px;
+            border-radius: 50px;
+            transition: 0.2s;
+            border: 1px solid transparent;
+        }
+        .user-dropdown-toggle:hover {
+            background: #f8fafc;
+            border-color: #e2e8f0;
+        }
+        .user-avatar {
+            background: var(--fois-red);
+            color: white;
+            border-radius: 50%;
+            width: 38px;
+            height: 38px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 800;
+            font-size: 1.1rem;
+            box-shadow: 0 4px 6px rgba(239, 68, 68, 0.3);
+        }
+
+        .dropdown-menu {
+            border: none !important;
+            border-radius: 16px !important;
+            box-shadow: var(--shadow-premium) !important;
+            padding: 12px !important;
+            margin-top: 15px !important;
+            animation: slideIn 0.3s ease-out;
+            min-width: 200px;
+        }
+
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .dropdown-item {
+            border-radius: 10px !important;
+            padding: 10px 15px !important;
+            font-weight: 700;
+            color: #475569;
+            transition: 0.2s;
+        }
+
+        .dropdown-item:hover {
+            background-color: #f1f5f9 !important;
+            color: var(--fois-dark) !important;
+            padding-left: 20px !important;
+        }
+        .dropdown-item.text-danger:hover {
+            background-color: #fef2f2 !important;
+            color: var(--fois-red) !important;
+        }
+
+        /* Floating alert styling for success/error messages shown after server actions. */
+        .alert-floating {
+            border-radius: 15px;
+            border: none;
+            background: #ffffff;
+            box-shadow: 0 10px 15px -3px rgba(0,0,0,0.05);
+            border-left: 6px solid #22c55e;
+            margin-bottom: 20px;
+        }
+        .alert-danger { border-left-color: #ef4444; }
+
+        .main-container { margin-top: 30px; min-height: 80vh; }
+    </style>
+</head>
+<body>
+
+    <nav class="navbar navbar-expand-lg sticky-top">
+        <div class="container">
+            <a class="navbar-brand d-flex align-items-center" href="/">
+                <div class="brand-icon-box">
+                    <i class="bi bi-pentagon-fill"></i>
+                </div>
+                <span>FOIS<span class="brand-5">5</span></span>
+            </a>
+            
+            <button class="navbar-toggler shadow-none border-0" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+                <i class="bi bi-list fs-2 text-dark"></i>
+            </button>
+            
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav me-auto ms-lg-4 gap-1">
+                    <li class="nav-item">
+                        <a class="nav-link fw-bold px-3 py-2 {{ 'active' if request.path == '/' }}" href="/">
+                            <i class="bi bi-grid-1x2-fill me-2 text-secondary"></i>Dashboard
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link fw-bold px-3 py-2 {{ 'active' if request.path == '/upload_page' }}" href="/upload_page">
+                            <i class="bi bi-cpu-fill me-2 text-primary"></i>AI Scanner
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link fw-bold px-3 py-2 {{ 'active' if request.path == '/reconciliation' }}" href="/reconciliation">
+                            <i class="bi bi-arrow-repeat me-2 text-info"></i>Smart Match
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link fw-bold px-3 py-2 {{ 'active' if request.path == '/new_sale' }}" href="/new_sale">
+                            <i class="bi bi-plus-square-fill me-2 text-success"></i>Manual Sale
+                        </a>
+                    </li>
+                </ul>
+                
+                <div class="d-flex align-items-center gap-3 mt-3 mt-lg-0">
+                    
+                    <button type="button" class="btn btn-outline-success btn-sm fw-bold px-3 py-2 d-flex align-items-center" 
+                            style="border-radius:12px; border-width:2px;" data-bs-toggle="modal" data-bs-target="#bankAutoModal">
+                        <i class="bi bi-lightning-charge-fill me-1"></i> Auto-Invoice
+                    </button>
+
+                    {% if current_user.is_authenticated and current_user.role == 'admin' %}
+                        <a href="/manage_users" class="btn btn-dark btn-sm rounded-pill px-3 py-2 fw-bold d-none d-md-block">
+                            <i class="bi bi-people-fill me-1"></i> Staff Control
+                        </a>
+                        {% endif %}
+
+                    <div class="dropdown">
+                        <div class="d-flex align-items-center user-dropdown-toggle" data-bs-toggle="dropdown">
+                            <div class="user-avatar me-2">
+                                {{ current_user.username[0].upper() if current_user.is_authenticated else 'A' }}
+                            </div>
+                            <div class="d-none d-md-block text-start pe-2">
+                                <p class="mb-0 small fw-800 text-dark" style="line-height: 1.1;">
+                                    {{ current_user.username if current_user.is_authenticated else 'Admin' }}
+                                </p>
+                                <span class="x-small text-muted fw-bold">Authorized</span>
+                            </div>
+                            <i class="bi bi-chevron-down text-muted small ms-1"></i>
+                        </div>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li><h6 class="dropdown-header text-uppercase fw-bold">My Account</h6></li>
+                            <li><a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#profileModal"><i class="bi bi-person-badge me-2 text-secondary"></i>Profile</a></li>
+                            
+                            {% if current_user.is_authenticated and current_user.role == 'admin' %}
+                            <li><a class="dropdown-item d-md-none" href="/manage_users"><i class="bi bi-people-fill me-2 text-secondary"></i>Staff Control</a></li>
+                            {% endif %}
+                            
+                            <li><hr class="dropdown-divider"></li>
+                            <li><a class="dropdown-item text-danger" href="/logout"><i class="bi bi-power me-2"></i>Secure Logout</a></li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container mt-4">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            {% for category, message in messages %}
+              <div class="alert alert-floating alert-dismissible fade show shadow-sm" role="alert">
+                <div class="d-flex align-items-center">
+                    <i class="bi {{ 'bi-check-circle-fill text-success' if category == 'success' else 'bi-exclamation-triangle-fill text-danger' }} fs-4 me-3"></i>
+                    <div>
+                        <strong class="d-block">{{ 'Success' if category == 'success' else 'Attention' }}</strong>
+                        <span class="small">{{ message }}</span>
+                    </div>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+              </div>
+            {% endfor %}
+          {% endif %}
+        {% endwith %}
+    </div>
+
+    <div class="container main-container">
+        {% block content %}{% endblock %}
+    </div>
+
+    <div class="modal fade" id="bankAutoModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content bg-dark text-white" style="border-radius: 20px; border: 1px solid #22c55e; box-shadow: 0 25px 50px rgba(0,0,0,0.5);">
+                
+                <div class="modal-header border-0 pb-0">
+                    <h5 class="modal-title fw-bold"><i class="bi bi-bank2 me-2 text-success"></i>Bank AI Engine</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                
+                <form id="bankUploadForm" action="/verify_bank_op" method="post" enctype="multipart/form-data">
+                    <div class="modal-body py-4 text-center">
+                        <p class="text-secondary small mb-4 fw-bold">Upload bank statement to auto-generate invoices.</p>
+                        
+                        <div class="p-4 border border-secondary border-dashed rounded-4 mb-3" style="background: rgba(255,255,255,0.03);">
+                            
+                            <label for="bankFileInput" class="btn btn-outline-info fw-bold px-4 mb-3">
+                                <i class="bi bi-folder2-open me-2"></i>Select Document
+                            </label>
+                            
+                            <input type="file" name="file" id="bankFileInput" class="d-none" accept=".pdf, image/*" required onchange="updateFileName(this)">
+                            
+                            <div id="fileNameDisplay" class="p-2 rounded mt-2 bg-light text-dark fw-bold small d-none animate-fade border border-success">
+                                </div>
+                        </div>
+                    </div>
+                    
+                    <div class="modal-footer border-0 pt-0">
+                        <button type="button" class="btn btn-secondary fw-bold rounded-3" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-success px-4 fw-bold rounded-3 shadow" onclick="showLoadingState(this)">
+                            Start Extraction <i class="bi bi-magic ms-1"></i>
+                        </button>
+                    </div>
+                </form>
+
+            </div>
+        </div>
+    </div>
+    <div class="modal fade" id="profileModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 rounded-4 shadow-lg">
+            <div class="modal-header border-0 bg-light rounded-top-4">
+                <h5 class="modal-title fw-bold"><i class="bi bi-person-badge me-2 text-primary"></i>My Profile</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <form action="/change_password" method="POST">
+                <div class="modal-body p-4">
+                    <p class="text-muted mb-4">Hello <strong>{{ current_user.username }}</strong>! You can update your security password below.</p>
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">New Password</label>
+                        <input type="password" name="new_password" class="form-control rounded-3" placeholder="Enter new password" required minlength="6">
+                    </div>
+                </div>
+                <div class="modal-footer border-0 pb-4 pe-4">
+                    <button type="button" class="btn btn-light fw-bold" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary fw-bold px-4">Update Password</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        // Reusable confirmation dialog for destructive or irreversible actions.
+        function modernConfirm(url, title, text, color) {
+            Swal.fire({
+                title: title || 'Are you sure?',
+                text: text || 'You cannot undo this action.',
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonColor: color || '#ef4444',
+                cancelButtonColor: '#64748b',
+                confirmButtonText: 'Yes, proceed!',
+                background: '#0f172a',
+                color: '#fff',
+                borderRadius: '16px'
+            }).then((result) => {
+                if (result.isConfirmed) { 
+                    window.location.href = url; 
+                }
+            });
+        }
+
+        // Show selected filename inside the auto-invoice modal for immediate user confirmation.
+        function updateFileName(input) {
+            const display = document.getElementById('fileNameDisplay');
+            if (input.files && input.files[0]) {
+                display.classList.remove('d-none');
+                display.innerHTML = `<i class="bi bi-file-earmark-check-fill text-success me-2 fs-5"></i>${input.files[0].name}`;
+            } else {
+                display.classList.add('d-none');
+            }
+        }
+
+        // Apply submit-time loading state so users know extraction is in progress.
+        function showLoadingState(btn) {
+            const form = document.getElementById('bankUploadForm');
+            const fileInput = document.getElementById('bankFileInput');
+            
+            // Only activate loader when a file exists; required validation still protects empty submissions.
+            if(fileInput.files.length > 0) {
+                btn.innerHTML = `<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span> Processing...`;
+                btn.classList.add('disabled');
+                
+                // Fallback loading dialog in case the modal closes before extraction feedback appears.
+                setTimeout(() => {
+                    Swal.fire({
+                        title: 'Analyzing Document',
+                        html: 'Running AI extraction protocol...',
+                        allowOutsideClick: false,
+                        background: '#0f172a',
+                        color: '#fff',
+                        didOpen: () => { Swal.showLoading() }
+                    });
+                }, 500);
+            }
+        }
+
+        // Reset modal form/button/file preview each time the modal is closed.
+        document.addEventListener('DOMContentLoaded', function () {
+            const modalEl = document.getElementById('bankAutoModal');
+            if (modalEl) {
+                modalEl.addEventListener('hidden.bs.modal', function () {
+                    document.getElementById('bankUploadForm').reset();
+                    document.getElementById('fileNameDisplay').classList.add('d-none');
+                    const btn = document.querySelector('#bankUploadForm .btn-success');
+                    btn.innerHTML = 'Start Extraction <i class="bi bi-magic ms-1"></i>';
+                    btn.classList.remove('disabled');
+                });
+            }
+        });
+    </script>
+</body>
+</html>

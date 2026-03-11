@@ -1,0 +1,127 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="container-fluid mt-4 px-4 animate__animated animate__fadeIn">
+    
+    <div class="d-flex justify-content-between align-items-center mb-4 pb-3 border-bottom">
+        <div>
+            <h2 class="h3 fw-800 text-dark mb-1">
+                <i class="bi bi-shield-check text-primary me-2"></i>Full AI Audit History
+            </h2>
+            <p class="text-muted small mb-0">Complete log of all AI operations, accuracy, and document processing.</p>
+        </div>
+        
+        <div class="d-flex gap-2">
+            <button onclick="modernConfirm('/clear_ai_logs', 'Clear All Logs?', 'This will permanently delete your entire AI audit history!', '#ef4444')" class="btn btn-outline-danger shadow-sm fw-bold rounded-pill px-4">
+                <i class="bi bi-trash3-fill me-2"></i>Clear All
+            </button>
+            <a href="/" class="btn btn-outline-secondary shadow-sm fw-bold rounded-pill px-4">
+                <i class="bi bi-arrow-left me-2"></i>Dashboard
+            </a>
+        </div>
+    </div>
+
+    <div class="row mb-3">
+        <div class="col-md-4">
+            <div class="input-group shadow-sm rounded-pill overflow-hidden border">
+                <span class="input-group-text bg-white border-0 ps-3">
+                    <i class="bi bi-search text-muted"></i>
+                </span>
+                <input type="text" id="logSearch" class="form-control border-0 shadow-none py-2" placeholder="Search by file name..." onkeyup="filterLogs()">
+            </div>
+        </div>
+    </div>
+
+    <div class="card shadow-sm border-0 rounded-4 overflow-hidden mb-5">
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0" style="min-width: 1000px;">
+                <thead class="bg-light">
+                    <tr class="small text-uppercase fw-800 text-muted" style="border-bottom: 2px solid #edf2f7; letter-spacing: 0.5px;">
+                        <th class="ps-4 py-3">File Name</th>
+                        <th class="py-3">Accuracy Score</th>
+                        <th class="py-3">Processing Speed</th>
+                        <th class="py-3">Date & Time</th>
+                        <th class="py-3 text-center">Status</th>
+                        <th class="pe-4 py-3 text-end">Action</th> </tr>
+                </thead>
+                <tbody id="logsTableBody" style="background: white;">
+                    {% for log in logs %}
+                    {% set score = log.clarity_score|int if log.clarity_score else (log.calrity_score|int if log.calrity_score else 0) %}
+                    
+                    <tr class="border-bottom">
+                        <td class="ps-4">
+                            <div class="d-flex align-items-center">
+                                <i class="bi bi-file-earmark-pdf-fill text-danger me-2 fs-5"></i>
+                                <span class="fw-bold text-dark">{{ log.file_name }}</span>
+                            </div>
+                        </td>
+                        <td class="py-3">
+                            <div class="d-flex align-items-center">
+                                <span class="fw-800 text-primary me-2 small">{{ score }}%</span>
+                                <div class="progress" style="height: 6px; width: 80px; background-color: #f1f5f9; border-radius: 10px;">
+                                    <div class="progress-bar {{ 'bg-success' if score >= 95 else 'bg-warning' }} ai-progress-bar" 
+                                         role="progressbar" 
+                                         data-width="{{ score }}%" 
+                                         aria-valuenow="{{ score }}" 
+                                         aria-valuemin="0" 
+                                         aria-valuemax="100">
+                                    </div>
+                                </div>
+                            </div>
+                        </td>
+                        <td>
+                            <span class="badge bg-light text-dark border fw-bold">
+                                <i class="bi bi-lightning-charge-fill text-warning me-1"></i>{{ log.processing_time }}s
+                            </span>
+                        </td>
+                        <td class="small text-muted fw-600">
+                            {{ log.upload_date }}
+                        </td>
+                        <td class="text-center">
+                            <span class="badge bg-success-subtle text-success border border-success-subtle px-3 py-2 rounded-pill" style="font-size: 0.7rem;">
+                                <i class="bi bi-check-circle-fill me-1"></i> Completed
+                            </span>
+                        </td>
+                        <td class="pe-4 text-end">
+                            <button data-url="/delete_ai_log/{{ log.id }}"
+                                    onclick="modernConfirm(this.dataset.url, 'Delete Record?', 'Are you sure you want to delete this log?', '#ef4444')" 
+                                    class="btn btn-outline-danger btn-sm shadow-sm px-3 rounded-pill">
+                                <i class="bi bi-trash3-fill"></i>
+                            </button>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="6" class="text-center py-5 text-muted italic">
+                            <i class="bi bi-inboxes fs-1 d-block mb-2 text-secondary opacity-50"></i>
+                            No AI operations recorded yet.
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script>
+    document.addEventListener("DOMContentLoaded", function() {
+        document.querySelectorAll('.ai-progress-bar').forEach(function(bar) {
+            bar.style.width = bar.getAttribute('data-width');
+        });
+    });
+
+    function filterLogs() {
+        let input = document.getElementById('logSearch').value.toLowerCase();
+        let rows = document.querySelectorAll('#logsTableBody tr');
+        rows.forEach(row => {
+            if(row.cells.length === 1) return; 
+            let fileName = row.cells[0].innerText.toLowerCase();
+            if (fileName.includes(input)) {
+                row.style.display = '';
+            } else {
+                row.style.display = 'none';
+            }
+        });
+    }
+</script>
+{% endblock %}

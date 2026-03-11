@@ -1,0 +1,230 @@
+{% extends "layout.html" %}
+{% block content %}
+
+<div class="container py-5 animate-fade">
+    <div class="card shadow-lg border-0 rounded-4 overflow-hidden" style="background: #fdfdfd;">
+        
+        <div class="card-header border-0 p-4" style="background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);">
+            <div class="d-flex justify-content-between align-items-center">
+                <div>
+                    <h4 class="fw-bold mb-1 text-white"><i class="bi bi-list-check text-success me-2"></i>Review & Clean Transactions</h4>
+                    <p class="small text-light opacity-75 mb-0">Verify the AI extraction. Amounts over 20,000 DH will trigger the auto-split engine.</p>
+                </div>
+                <div class="text-end bg-white bg-opacity-10 p-3 rounded-3 shadow-sm border border-light border-opacity-10">
+                    <h5 class="fw-bolder text-success mb-1">Total: <span id="liveTotal" class="text-white">0.00</span> DH</h5>
+                    <span class="badge bg-primary text-white rounded-pill px-3 shadow-sm" id="rowCountBadge">{{ transactions|length }} Entries</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="card-body p-0">
+            <div class="p-3 border-bottom d-flex justify-content-between bg-white align-items-center shadow-sm position-relative" style="z-index: 2;">
+                <button type="button" class="btn btn-primary btn-sm fw-bold shadow-sm px-4 rounded-pill transition-hover" onclick="addNewRow()">
+                    <i class="bi bi-plus-lg me-1"></i> Add Manual Entry
+                </button>
+                <button type="button" class="btn btn-outline-danger btn-sm fw-bold px-4 rounded-pill transition-hover" onclick="confirmClearAll()">
+                    <i class="bi bi-trash3 me-1"></i> Clear All
+                </button>
+            </div>
+
+            <form action="/confirm_bulk_bank_entries" method="POST" id="bulkForm">
+                <div class="table-responsive" style="background-color: #f8fafc;">
+                    <table class="table table-borderless align-middle mb-0" id="txTable" style="border-spacing: 0 8px; border-collapse: separate; padding: 0 15px;">
+                        <thead class="sticky-top bg-white shadow-sm" style="z-index: 1;">
+                            <tr class="text-uppercase text-muted x-small tracking-wider fw-bolder">
+                                <th class="ps-4 py-3" style="width: 15%;">Date</th>
+                                <th style="width: 35%;">Client / Description</th>
+                                <th style="width: 25%;">Amount (DH)</th>
+                                <th style="width: 15%;">Type</th>
+                                <th class="text-center" style="width: 10%;">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="txTableBody">
+                            {% for tx in transactions %}
+                            <tr class="bg-white shadow-sm rounded-3 row-animate">
+                                <td class="ps-4 py-3 rounded-start-3 border-start border-4 border-primary">
+                                    <input type="date" name="dates[]" class="form-control form-control-sm border-0 bg-light text-secondary fw-bold" value="{{ tx.date }}" required>
+                                </td>
+                                <td>
+                                    <input type="text" name="descriptions[]" class="form-control form-control-sm border-0 bg-light fw-bolder text-dark" value="{{ tx.description }}" required>
+                                </td>
+                                <td>
+                                    <div class="input-group input-group-sm">
+                                        <input type="number" step="0.01" name="amounts[]" class="form-control border-0 bg-light fw-900 amount-input" value="{{ tx.amount }}" oninput="handleAmountChange(this)" required>
+                                        <span class="input-group-text border-0 bg-light text-muted fw-bold">DH</span>
+                                    </div>
+                                    <div class="split-badge mt-1 animate__animated animate__fadeIn" style="display: none;">
+                                        <span class="badge bg-warning text-dark border border-warning shadow-sm" style="font-size: 0.65rem;">
+                                            <i class="bi bi-scissors me-1"></i>Auto-Split Active (>20k)
+                                        </span>
+                                    </div>
+                                </td>
+                                <td>
+                                    <select name="types[]" class="form-select form-select-sm border-0 bg-light fw-bold text-secondary">
+                                        <option value="CHECK" {% if tx.type == 'CHECK' %}selected{% endif %}>CHECK</option>
+                                        <option value="TRANSFER" {% if tx.type == 'TRANSFER' %}selected{% endif %}>TRANSFER</option>
+                                        <option value="DEPOSIT" {% if tx.type == 'DEPOSIT' %}selected{% endif %}>DEPOSIT</option>
+                                        <option value="DRAFT" {% if tx.type == 'DRAFT' %}selected{% endif %}>DRAFT</option>
+                                    </select>
+                                </td>
+                                <td class="text-center rounded-end-3">
+                                    <button type="button" class="btn btn-light text-danger p-2 rounded-circle hover-danger" onclick="removeRow(this)" title="Delete Row">
+                                        <i class="bi bi-trash3-fill"></i>
+                                    </button>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="p-4 bg-white border-top text-end shadow-sm">
+                    <a href="/" class="btn btn-light border px-4 me-2 fw-bold rounded-pill">Cancel</a>
+                    <button type="submit" class="btn btn-success px-5 fw-bolder shadow-lg rounded-pill" style="transition: transform 0.2s;">
+                        <i class="bi bi-check2-all me-2"></i> Confirm & Save to Inbox
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<style>
+    /* Premium Table Styling */
+    .row-animate { transition: all 0.3s ease; }
+    .row-animate:hover { transform: translateY(-2px); box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1) !important; z-index: 2; position: relative;}
+    .transition-hover { transition: all 0.2s; }
+    .transition-hover:hover { transform: scale(1.05); }
+    .hover-danger:hover { background-color: #fee2e2 !important; }
+    
+    /* Clean Inputs */
+    .form-control:focus, .form-select:focus { box-shadow: 0 0 0 0.25rem rgba(59, 130, 246, 0.25); background-color: #fff !important;}
+    
+    /* Auto-Split Text Color */
+    .text-split-alert { color: #d97706 !important; } /* Deep Orange */
+</style>
+
+<script>
+    // 1. Handle Amount Changes & Show Split Badge
+    function handleAmountChange(inputElement) {
+        let val = parseFloat(inputElement.value);
+        let badgeDiv = inputElement.closest('td').querySelector('.split-badge');
+        
+        if (!isNaN(val) && val > 20000) {
+            badgeDiv.style.display = 'block';
+            inputElement.classList.add('text-split-alert');
+            inputElement.classList.remove('text-dark');
+        } else {
+            badgeDiv.style.display = 'none';
+            inputElement.classList.remove('text-split-alert');
+            inputElement.classList.add('text-dark');
+        }
+        updateLiveTotal();
+    }
+
+    // 2. Calculate Live Total & Count
+    function updateLiveTotal() {
+        let total = 0;
+        let count = 0;
+        document.querySelectorAll('.amount-input').forEach(input => {
+            let val = parseFloat(input.value);
+            if (!isNaN(val)) { total += val; }
+            count++;
+        });
+        
+        document.getElementById('liveTotal').innerText = total.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        document.getElementById('rowCountBadge').innerText = count + (count === 1 ? ' Entry' : ' Entries');
+    }
+
+    // Run on load to check existing AI values
+    document.addEventListener('DOMContentLoaded', () => {
+        document.querySelectorAll('.amount-input').forEach(input => handleAmountChange(input));
+    });
+
+    // 3. Add New Row Function
+    function addNewRow() {
+        const tbody = document.getElementById('txTableBody');
+        const tr = document.createElement('tr');
+        tr.className = 'bg-white shadow-sm rounded-3 row-animate animate__animated animate__fadeInDown'; 
+        
+        const today = new Date().toISOString().split('T')[0];
+
+        tr.innerHTML = `
+            <td class="ps-4 py-3 rounded-start-3 border-start border-4 border-success">
+                <input type="date" name="dates[]" class="form-control form-control-sm border-0 bg-light text-secondary fw-bold" value="${today}" required>
+            </td>
+            <td>
+                <input type="text" name="descriptions[]" class="form-control form-control-sm border-0 bg-light fw-bolder text-dark" placeholder="Enter Name..." required>
+            </td>
+            <td>
+                <div class="input-group input-group-sm">
+                    <input type="number" step="0.01" name="amounts[]" class="form-control border-0 bg-light fw-900 amount-input" placeholder="0.00" oninput="handleAmountChange(this)" required>
+                    <span class="input-group-text border-0 bg-light text-muted fw-bold">DH</span>
+                </div>
+                <div class="split-badge mt-1 animate__animated animate__fadeIn" style="display: none;">
+                    <span class="badge bg-warning text-dark border border-warning shadow-sm" style="font-size: 0.65rem;">
+                        <i class="bi bi-scissors me-1"></i>Auto-Split Active (>20k)
+                    </span>
+                </div>
+            </td>
+            <td>
+                <select name="types[]" class="form-select form-select-sm border-0 bg-light fw-bold text-secondary">
+                    <option value="TRANSFER">TRANSFER</option>
+                    <option value="CHECK">CHECK</option>
+                    <option value="DEPOSIT">DEPOSIT</option>
+                    <option value="DRAFT">DRAFT</option>
+                </select>
+            </td>
+            <td class="text-center rounded-end-3">
+                <button type="button" class="btn btn-light text-danger p-2 rounded-circle hover-danger" onclick="removeRow(this)" title="Delete Row">
+                    <i class="bi bi-trash3-fill"></i>
+                </button>
+            </td>
+        `;
+        tbody.prepend(tr); // Adds new row to the top
+        updateLiveTotal();
+    }
+
+    // 4. Remove Single Row
+    function removeRow(btn) {
+        let row = btn.closest('tr');
+        row.classList.remove('animate__fadeInDown');
+        row.classList.add('animate__animated', 'animate__zoomOut');
+        setTimeout(() => {
+            row.remove();
+            updateLiveTotal(); 
+        }, 300);
+    }
+
+    // 5. VIP SweetAlert for Clear All
+    function confirmClearAll() {
+        let rows = document.querySelectorAll('#txTableBody tr').length;
+        if (rows === 0) return;
+
+        Swal.fire({
+            title: 'Clear All ' + rows + ' Entries?',
+            text: "Are you sure you want to empty the list?",
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#ef4444',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: '<i class="bi bi-trash3-fill me-1"></i> Yes, empty it',
+            shape: 'rounded-4'
+        }).then((result) => {
+            if (result.isConfirmed) {
+                document.getElementById('txTableBody').innerHTML = "";
+                updateLiveTotal();
+            }
+        });
+    }
+
+    // Form Submit verification
+    document.getElementById('bulkForm').addEventListener('submit', function(e) {
+        if(document.querySelectorAll('#txTableBody tr').length === 0) {
+            e.preventDefault();
+            Swal.fire('Empty Table', 'Please add at least one entry before saving.', 'error');
+        }
+    });
+</script>
+
+{% endblock %}

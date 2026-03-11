@@ -1,0 +1,96 @@
+{% extends "layout.html" %}
+{% block content %}
+
+<div class="row justify-content-center mt-5">
+    <div class="col-md-7">
+        <div class="card shadow-lg border-0 rounded-4 overflow-hidden">
+            <div class="card-header bg-dark p-4 border-0">
+                <div class="d-flex align-items-center">
+                    <div class="bg-primary bg-opacity-10 p-3 rounded-3 me-3">
+                        <i class="bi bi-cloud-arrow-up text-primary fs-3"></i>
+                    </div>
+                    <div>
+                        <h4 class="mb-0 text-white fw-bold">Document Scanner</h4>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card-body p-4 p-lg-5">
+                <form action="/upload" method="POST" enctype="multipart/form-data">
+                    
+                    <div class="mb-4">
+                        <label class="form-label fw-bold text-dark">
+                            <i class="bi bi-list-check me-2 text-primary"></i>Document Category
+                        </label>
+                        <select name="doc_type" class="form-select form-select-lg border-2 shadow-sm" required style="border-radius: 12px;">
+    
+                            <option value="factory" selected>🏭 Factory Invoice (Items & Prices)</option>
+                            
+                            <option value="bank">🏦 Bank Statements / Cheques</option>
+                            
+                            <option value="costs">🚚 ABC Costs / Customs / Government Docs</option>
+                            
+                        </select>
+                        <div class="form-text text-muted mt-2">
+                            <i class="bi bi-info-circle me-1"></i> Select the type for optimized extraction and database entry.
+                        </div>
+                    </div>
+
+                    <div class="mb-4">
+                        <label class="form-label fw-bold text-dark">
+                            <i class="bi bi-file-earmark-pdf me-2 text-danger"></i>Select File
+                        </label>
+                        <div class="p-4 border-2 border-dashed rounded-4 text-center bg-light" style="border: 2px dashed #cbd5e1;">
+                            <input type="file" name="file" class="form-control" id="fileInput" required hidden>
+                            <p id="fileNameDisplay" class="small text-muted mt-2">No file selected</p>
+                            <label for="fileInput" class="btn btn-outline-secondary mb-2">
+                                <i class="bi bi-folder2-open me-2"></i>Browse files
+                            </label>
+                            <p class="small text-muted mb-0">PDF, PNG, JPG (Max 10MB)</p>
+                        </div>
+                    </div>
+
+                    <div id="uploadProgress" class="d-none mb-4">
+                        <label class="small fw-bold">AI Analysis in progress...</label>
+                        <div class="progress mt-2" style="height: 10px; border-radius: 10px;">
+                            <div class="progress-bar progress-bar-striped progress-bar-animated bg-primary" style="width: 100%"></div>
+                        </div>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary w-100 py-3 rounded-3 fw-bold shadow-sm" id="submitBtn">
+                        <i class="bi bi-cpu-fill me-2"></i> Run Extraction (AI)
+                    </button>
+                </form>
+            </div>
+        </div>
+        
+        <div class="mt-4 text-center">
+            <p class="text-muted small">
+                <i class="bi bi-shield-lock me-1"></i> Your documents are  processed on Claude(AI).
+            </p>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Enable upload progress UI and disable repeat submit while AI extraction is running.
+    document.querySelector('form').onsubmit = function() {
+        document.getElementById('uploadProgress').classList.remove('d-none');
+        document.getElementById('submitBtn').disabled = true;
+        document.getElementById('submitBtn').innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Processing...';
+    };
+
+    // Update selected-file label immediately so users can confirm the uploaded document.
+    document.getElementById('fileInput').addEventListener('change', function(e) {
+        let fileName = e.target.files[0] ? e.target.files[0].name : "No file selected";
+        let displayLabel = document.getElementById('fileNameDisplay');
+        
+        if(displayLabel) {
+            displayLabel.innerHTML = `<span class="badge bg-success py-2 px-3 animate__animated animate__bounceIn">
+                <i class="bi bi-file-check me-1"></i> ${fileName}
+            </span>`;
+        }
+    });
+</script>
+
+{% endblock %}

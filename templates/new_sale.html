@@ -1,0 +1,248 @@
+{% extends "layout.html" %}
+{% block content %}
+
+<style>
+    .sale-card {
+        border-radius: 28px;
+        background: #ffffff;
+        border: 1px solid #f1f5f9;
+        overflow: hidden;
+    }
+    .sale-header {
+        background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+        padding: 30px;
+        color: white;
+    }
+    .form-label-custom {
+        font-size: 0.8rem;
+        font-weight: 700;
+        color: #64748b;
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        margin-bottom: 10px;
+        display: block;
+    }
+    .input-group-modern {
+        background: #f8fafc;
+        border: 2px solid #f1f5f9;
+        border-radius: 16px;
+        padding: 5px 15px;
+        transition: all 0.3s ease;
+    }
+    .input-group-modern:focus-within {
+        border-color: #ef4444;
+        background: white;
+        box-shadow: 0 10px 15px -3px rgba(239, 68, 68, 0.1);
+    }
+    .input-group-modern input, .input-group-modern select {
+        border: none;
+        background: transparent;
+        box-shadow: none;
+        font-weight: 600;
+        color: #1e293b;
+    }
+    .input-group-modern input:focus, .input-group-modern select:focus {
+        outline: none;
+        box-shadow: none;
+    }
+    .stock-badge-modern {
+        padding: 10px 20px;
+        border-radius: 12px;
+        font-weight: 800;
+        font-size: 0.9rem;
+        transition: 0.3s;
+    }
+    .btn-sale-confirm {
+        background: #ef4444;
+        color: white;
+        border: none;
+        border-radius: 16px;
+        padding: 18px;
+        font-weight: 800;
+        font-size: 1.1rem;
+        transition: all 0.3s;
+        box-shadow: 0 4px 14px 0 rgba(239, 68, 68, 0.39);
+    }
+    .btn-sale-confirm:hover:not(:disabled) {
+        background: #dc2626;
+        transform: translateY(-2px);
+        box-shadow: 0 6px 20px rgba(239, 68, 68, 0.45);
+    }
+    .btn-sale-confirm:disabled {
+        background: #cbd5e1;
+        box-shadow: none;
+        cursor: not-allowed;
+    }
+</style>
+
+<div class="row justify-content-center mt-5 mb-5 animate-fade">
+    <div class="col-lg-6 col-md-8">
+        <div class="sale-card shadow-2xl">
+            <div class="sale-header d-flex justify-content-between align-items-center">
+                <div>
+                    <h4 class="fw-800 mb-0"><i class="bi bi-cart-plus-fill me-2 text-danger"></i>New Sale</h4>
+                    <p class="text-white-50 small mb-0">Invoice Generation Terminal</p>
+                </div>
+                <div id="stock_badge" class="stock-badge-modern bg-white text-danger shadow-sm">
+                    <i class="bi bi-box-seam me-1"></i> Stock: 0
+                </div>
+            </div>
+
+            <div class="card-body p-4 p-lg-5">
+                <form action="/process_sale" method="POST" id="saleForm">
+                    
+                    <div class="mb-4">
+                        <label class="form-label-custom">Client / Customer Name</label>
+                        <div class="input-group-modern d-flex align-items-center">
+                            <i class="bi bi-person-badge text-danger fs-5 me-3"></i>
+                            <input type="text" name="client_name" list="client_list" class="form-control" 
+                                   placeholder="Who is buying?" required>
+                            <datalist id="client_list">
+                                {% for company in companies %}
+                                <option value="{{ company.name }}">
+                                {% endfor %}
+                            </datalist>
+                        </div>
+                    </div>
+
+                    <hr class="my-4 opacity-10">
+
+                    <div class="mb-4">
+                        <label class="form-label-custom">Select Inventory Item</label>
+                        <div class="input-group-modern d-flex align-items-center">
+                            <i class="bi bi-box-seam text-danger fs-5 me-3"></i>
+                            <select name="item_data" id="stock_select" class="form-select" onchange="updateStockDisplay()" required>
+                                <option value="" selected disabled data-qty="0">Search inventory...</option>
+                                {% for item in stock_items %}
+                                    <option value="{{ item.name }}|{{ item.cost_mad }}" data-qty="{{ item.quantity }}">
+                                        {{ item.name }} — {{ item.cost_mad|round(2) }} DH
+                                    </option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="mb-5">
+                        <label class="form-label-custom">Quantity to Sell</label>
+                        <div class="input-group-modern d-flex align-items-center">
+                            <i class="bi bi-hash text-danger fs-4 me-3"></i>
+                            <input type="number" name="qty" id="qty_input" class="form-control" 
+                                   min="0.01" step="any" placeholder="Select item first..." oninput="validateSale()" required disabled>
+                        </div>
+                        <div id="qty_error" class="text-danger small mt-2 fw-bold" style="display:none;">
+                            <i class="bi bi-exclamation-triangle-fill me-1"></i> Not enough stock available!
+                        </div>
+                    </div>
+
+                    <div class="d-grid gap-2">
+                        <button type="button" id="submit_btn_modern" class="btn-sale-confirm" onclick="confirmSaleSubmit()" disabled>
+                            Generate Invoice <i class="bi bi-arrow-right-short ms-1"></i>
+                        </button>
+                        <a href="/" class="btn btn-link text-decoration-none text-muted fw-700 mt-2">
+                            <i class="bi bi-x-lg me-1"></i> Cancel Transaction
+                        </a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+function updateStockDisplay() {
+    var select = document.getElementById('stock_select');
+    var selectedOption = select.options[select.selectedIndex];
+    var available = parseFloat(selectedOption.getAttribute('data-qty') || 0);
+    var badge = document.getElementById('stock_badge');
+    
+    badge.innerHTML = '<i class="bi bi-box-seam me-1"></i> Stock: ' + available;
+    
+    if (available > 5) {
+        badge.style.background = "#dcfce7"; // Healthy stock level: green status.
+        badge.style.color = "#166534";
+    } else if (available > 0) {
+        badge.style.background = "#fef9c3"; // Low stock warning: yellow status.
+        badge.style.color = "#854d0e";
+    } else {
+        badge.style.background = "#fee2e2"; // Out-of-stock state: red status.
+        badge.style.color = "#991b1b";
+    }
+    
+    var input = document.getElementById('qty_input');
+    input.disabled = false;
+    input.placeholder = "Max: " + available;
+    validateSale();
+}
+
+function validateSale() {
+    var select = document.getElementById('stock_select');
+    var selectedOption = select.options[select.selectedIndex];
+    var available = parseFloat(selectedOption.getAttribute('data-qty') || 0);
+    var input = document.getElementById('qty_input');
+    var requestedStr = input.value.trim(); // Keep raw string to detect empty input before numeric parsing.
+    var requested = parseFloat(requestedStr);
+    var errorDiv = document.getElementById('qty_error');
+    var btn = document.getElementById('submit_btn_modern');
+
+    // 1) Reset all error visuals before re-evaluating current input.
+    errorDiv.style.display = 'none';
+    input.parentElement.style.borderColor = '#f1f5f9';
+    btn.disabled = true;
+
+    // 2) If input is empty, keep submit disabled but avoid showing an error message.
+    if (requestedStr === "") {
+        return;
+    }
+
+    // 3) Block submission when requested quantity exceeds available stock.
+    if (requested > available) {
+        errorDiv.innerHTML = '<i class="bi bi-exclamation-triangle-fill me-1"></i> Not enough stock available!';
+        errorDiv.style.display = 'block';
+        input.parentElement.style.borderColor = '#ef4444';
+    } 
+    // 4) Reject zero or negative quantity values.
+    else if (requested <= 0) {
+        errorDiv.innerHTML = '<i class="bi bi-exclamation-circle-fill me-1"></i> Please enter a valid quantity!';
+        errorDiv.style.display = 'block';
+        input.parentElement.style.borderColor = '#ef4444';
+    } 
+    // 5) Input is valid: enable submit and show success border state.
+    else {
+        btn.disabled = false;
+        input.parentElement.style.borderColor = '#22c55e'; // Highlight the field in green when validation passes.
+    }
+}
+    // SweetAlert confirmation modal shown before final sale submission.
+function confirmSaleSubmit() {
+    var client = document.getElementsByName('client_name')[0].value;
+    var item = document.getElementById('stock_select').value.split('|')[0];
+    var qty = document.getElementById('qty_input').value;
+
+    if (!client) {
+        Swal.fire({ icon: 'error', title: 'Missing Info', text: 'Please enter client name.', background: '#0f172a', color: '#fff' });
+        return;
+    }
+
+    Swal.fire({
+        title: 'Confirm Transaction?',
+        html: `<div class="text-start small mt-3">
+                <p><b>Client:</b> ${client}</p>
+                <p><b>Item:</b> ${item}</p>
+                <p><b>Quantity:</b> ${qty}</p>
+               </div>`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonColor: '#ef4444',
+        cancelButtonColor: '#64748b',
+        confirmButtonText: 'Yes, Finalize Sale!',
+        background: '#0f172a',
+        color: '#fff'
+    }).then((result) => {
+        if (result.isConfirmed) {
+            document.getElementById('saleForm').submit();
+        }
+    });
+}
+</script>
+
+{% endblock %}

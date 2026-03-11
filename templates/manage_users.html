@@ -1,0 +1,66 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="row animate-fade">
+    
+    {% if current_user.role == 'admin' %}
+    <div class="col-md-4">
+        <div class="card border-0 shadow-sm rounded-4 p-4">
+            <h4 class="fw-800 mb-4"><i class="bi bi-person-plus-fill me-2 text-success"></i>Create Staff</h4>
+            <form action="/add_user" method="POST">
+                <div class="mb-3">
+                    <label class="form-label fw-bold">Username</label>
+                    <input type="text" name="username" class="form-control rounded-3" placeholder="e.g. Afnan Dev" required>
+                </div>
+                <div class="mb-4">
+                    <label class="form-label fw-bold">Initial Password</label>
+                    <input type="password" name="password" class="form-control rounded-3" required>
+                </div>
+                <button type="submit" class="btn btn-success w-100 fw-bold py-2">Create Account</button>
+            </form>
+        </div>
+    </div>
+    {% endif %}
+    
+    <div class="col-md-{{ '8' if current_user.role == 'admin' else '12' }}">
+        <div class="card border-0 shadow-sm rounded-4 overflow-hidden">
+            <div class="card-header bg-white py-3">
+                <h5 class="mb-0 fw-bold"><i class="bi bi-people-fill me-2 text-primary"></i>System Users</h5>
+            </div>
+            <table class="table table-hover align-middle mb-0">
+                <thead class="bg-light">
+                    <tr>
+                        <th class="ps-4">Team Member</th>
+                        <th>Access Level</th>
+                        <th class="text-end pe-4">Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for user in users %}
+                    <tr>
+                        <td class="ps-4 fw-bold">
+                            <i class="bi bi-person-circle me-2 text-secondary"></i>{{ user.username }}
+                        </td>
+                        <td>
+                            {% if user.role == 'admin' %}
+                                <span class="badge bg-danger-subtle text-danger rounded-pill px-3">Administrator</span>
+                            {% else %}
+                                <span class="badge bg-info-subtle text-info rounded-pill px-3">Staff Member</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end pe-4">
+                            {% if current_user.role == 'admin' and user.id != current_user.id %}
+                            <button onclick="modernConfirm('/delete_user/{{ user.id }}', 'Delete User?', 'They will lose system access.', '#ef4444')" class="btn btn-outline-danger btn-sm rounded-3">
+                                <i class="bi bi-trash"></i>
+                            </button>
+                            {% else %}
+                            <span class="text-muted small">--</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}
