@@ -239,11 +239,13 @@ def dashboard():
     stock_items = database.get_consolidated_stock() 
     total_qty = sum(item['quantity'] for item in stock_items) if stock_items else 0
     total_value = sum(item['quantity'] * item['cost_mad'] for item in stock_items) if stock_items else 0
+    scanned_checks = conn.execute("SELECT * FROM scanned_checks ORDER BY status DESC, date DESC").fetchall()
     
     conn.close()
 
     return render_template('dashboard.html', 
                            ai_history=ai_history,
+                           scanned_checks=scanned_checks,
                            excess_payments=processed_excess,
                            stock_items=stock_items, 
                            recent_sales=recent_sales,
@@ -262,64 +264,96 @@ def dashboard():
 @app.route('/view_combined_invoice/<invoice_no>')
 @login_required
 def view_combined_invoice(invoice_no):
-    """Merge all split-part invoices that share the same client/date group into a single consolidated invoice view."""
+    """Merge all split-part invoices that share the same Bank Operation ID into a single consolidated view."""
     try:
         conn = database.get_db_connection()
         conn.row_factory = sqlite3.Row
         
-        # 1) Fetch base metadata for the selected invoice.
-        current_inv = conn.execute("SELECT client_name, created_date, total_parts FROM invoices WHERE invoice_number = ?", (invoice_no,)).fetchone()
+        # 1) Pehle is invoice ki basic details aur bank link nikalain
+        current_inv = conn.execute("""
+            SELECT bank_operation_id, total_parts, client_name, created_date 
+            FROM invoices WHERE invoice_number = ?
+        """, (invoice_no,)).fetchone()
         
-        if not current_inv or current_inv['total_parts'] <= 1:
-            return redirect(url_for('view_invoice', invoice_no=invoice_no))
+        if not current_inv:
+            conn.close()
+            return f"Error: Invoice {invoice_no} not found.", 404
 
-        # 2) Fetch all related split parts belonging to the same client/date/total_parts group.
-        related_sales = conn.execute("""
-            SELECT s.item_name, s.quantity_sold, s.cost_mad 
-            FROM sales s
-            JOIN invoices i ON s.transaction_id = i.invoice_number
-            WHERE i.client_name = ? AND i.created_date = ? AND i.total_parts = ?
-        """, (current_inv['client_name'], current_inv['created_date'], current_inv['total_parts'])).fetchall()
-
-        # 3) Combine rows by item name to produce a consolidated invoice view.
-        combined_items = []
-        total_ttc = 0
+        # 🔥 FIX 1: Agar bank_operation_id missing hai (Manual Sale), toh combine nahi ho sakta
+        bank_op_id = current_inv['bank_operation_id']
         
-        # Merge duplicate item names across parts by summing quantities.
+        if not bank_op_id:
+            # Standalone invoice hai, seedha normal view par bhej do
+            conn.close()
+            return redirect(url_for('view_invoice', inv_no=invoice_no))
+
+        # 2) Is Bank ID se juri saari invoices (parts) uthao
+        all_parts = conn.execute("""
+            SELECT invoice_number, total_ttc FROM invoices 
+            WHERE bank_operation_id = ? ORDER BY part_no ASC
+        """, (bank_op_id,)).fetchall()
+        
+        # 🔥 FIX 2: Safety Check taake dashboard crash na ho
+        if not all_parts:
+            conn.close()
+            return "Error: No parts found for this transaction link.", 404
+
+        # 3) In sab invoices ke saare items sales table se ikhatta karein
+        combined_items_raw = []
+        total_ttc_combined = 0
+        
+        for part in all_parts:
+            total_ttc_combined += part['total_ttc']
+            items = conn.execute("""
+                SELECT item_name, quantity_sold, cost_mad 
+                FROM sales WHERE transaction_id = ?
+            """, (part['invoice_number'],)).fetchall()
+            combined_items_raw.extend(items)
+
+        # 4) Items ko Group karein (Naam + Price matching)
         item_map = {}
-        for row in related_sales:
+        for row in combined_items_raw:
             name = row['item_name']
             qty = row['quantity_sold']
-            price = row['cost_mad']
+            price_ttc = row['cost_mad']
+            price_ht = price_ttc / 1.20
             
-            if name in item_map:
-                item_map[name]['qty'] += qty
+            key = f"{name}_{price_ttc:.2f}"
+            
+            if key in item_map:
+                item_map[key]['qty'] += qty
+                item_map[key]['total_ht'] += (qty * price_ht)
             else:
-                item_map[name] = {'qty': qty, 'price': price}
+                item_map[key] = {
+                    'name': name,
+                    'qty': qty,
+                    'price_ht': price_ht,
+                    'total_ht': (qty * price_ht)
+                }
 
-        for name, data in item_map.items():
-            line_total = data['qty'] * data['price']
-            combined_items.append({
-                'item_name': name,
+        # Template ke liye list taiyar karein
+        formatted_items = []
+        for data in item_map.values():
+            formatted_items.append({
+                'item_name': data['name'],
                 'quantity_sold': data['qty'],
-                'cost_mad': data['price'],
-                'total_mad': line_total
+                'cost_mad': data['price_ht'], 
+                'total_mad': data['total_ht']
             })
-            total_ttc += line_total
 
-        # 4) Compute final financial totals (HT and TVA) from TTC.
-        ht = total_ttc / 1.20
-        tva = total_ttc - ht
+        # Final Financials (HT aur TVA recalculate karein)
+        ht_combined = total_ttc_combined / 1.20
+        tva_combined = total_ttc_combined - ht_combined
 
         batch = {
-            'ref_number': f"COMBINED-{invoice_no.split('-')[-1]}", # Generate a synthetic combined reference for the merged invoice output.
+            'ref_number': f"COMBINED-{invoice_no}",
             'client_name': current_inv['client_name'],
-            'items': combined_items,
-            'total_ht': round(ht, 2),
-            'tva': round(tva, 2),
-            'total_ttc': round(total_ttc, 2),
+            'items': formatted_items,
+            'total_ht': round(ht_combined, 2),
+            'tva': round(tva_combined, 2),
+            'total_ttc': round(total_ttc_combined, 2),
             'date': current_inv['created_date'],
-            'is_combined': True
+            'is_report': True 
         }
 
         conn.close()
@@ -328,7 +362,23 @@ def view_combined_invoice(invoice_no):
     except Exception as e:
         print(f"COMBINE ERROR: {e}")
         return f"Error combining invoices: {e}", 500
-# Route: AI bank operation verification where user can review/edit extracted values before saving.
+    
+@app.route('/delete_invoice/<inv_no>', methods=['POST'])
+@login_required
+def delete_invoice(inv_no):
+    try:
+        conn = database.get_db_connection()
+        # 1. Pehle sales record delete karein (Stock management ke liye zaroori hai)
+        conn.execute("DELETE FROM sales WHERE transaction_id = ?", (inv_no,))
+        # 2. Phir main invoice delete karein
+        conn.execute("DELETE FROM invoices WHERE invoice_number = ?", (inv_no,))
+        conn.commit()
+        conn.close()
+        flash(f"Invoice {inv_no} deleted successfully.", "success")
+    except Exception as e:
+        flash(f"Error deleting invoice: {e}", "danger")
+    
+    return redirect(request.referrer or url_for('history'))
 @app.route('/verify_bank_op', methods=['GET', 'POST'])
 @login_required
 def verify_bank_op():
@@ -362,28 +412,83 @@ def verify_bank_op():
 @app.route('/process_bank_statement', methods=['POST'])
 @login_required
 def process_bank_statement():
+    conn = None # Initialize variable for safety
     try:
         amt = float(request.form.get('amount', 0))
         date = request.form.get('date')
         desc = request.form.get('description', 'BANK ENTRY').upper()
+        
+        # 🔥 THE NEW FEATURE: User ne UI se jo Check select kiya uski ID
+        check_id = request.form.get('check_id') 
 
+        # ==========================================
+        # STEP 1: FIND MATCHING SCANNED CHECK
+        # ==========================================
+        conn = database.get_db_connection()
+        conn.row_factory = sqlite3.Row
+        
+        matched_check_info = None
+        
+        if check_id:
+            # 🟢 SCENARIO A: User ne exact check select kar liya (100% Accuracy)
+            chk = conn.execute("SELECT * FROM scanned_checks WHERE id = ?", (check_id,)).fetchone()
+            if chk:
+                matched_check_info = dict(chk)
+        else:
+            # 🔵 SCENARIO B: Fallback / Old Logic (Agar Direct Virement hai ya ID nahi aayi)
+            check_query = "SELECT * FROM scanned_checks WHERE status = 'PENDING' AND amount = ?"
+            matching_checks = conn.execute(check_query, (amt,)).fetchall()
+            
+            if len(matching_checks) == 1:
+                matched_check_info = dict(matching_checks[0])
+            elif len(matching_checks) > 1:
+                for c in matching_checks:
+                    if c['client_name'].upper() in desc or desc in c['client_name'].upper():
+                        matched_check_info = dict(c)
+                        break
+        
+        # Fauran connection band karein taake lock na ho
+        conn.close()
+        conn = None
+
+        # ==========================================
+        # STEP 2: STOCK LIQUIDATION & SPLITTING
+        # ==========================================
         available_stock = database.get_consolidated_stock() 
         chunks = split_amount_for_invoices(amt)
         
-        operation_details = {'original_op': {'amount': amt, 'date': date, 'description': desc}, 'splits': []}
+        operation_details = {
+            'original_op': {'amount': amt, 'date': date, 'description': desc}, 
+            'splits': [],
+            'matched_check': matched_check_info 
+        }
 
         for chunk_amt in chunks:
             items, final_ttc = pick_stock_for_amount(chunk_amt, available_stock)
+            
+            # 🔥 THE BLOCKER RULE: Agar stock khatam hai toh foran rok do!
+            if not items:
+                flash(f"Error: Insufficient stock to generate an invoice for {chunk_amt} DH! Please add stock first.", "danger")
+                return redirect(url_for('reconciliation'))
+                
             operation_details['splits'].append({
-                'amount': chunk_amt, 'items': items, 'final_ttc': final_ttc
+                'amount': chunk_amt, 
+                'items': items, 
+                'final_ttc': final_ttc
             })
 
+        # ==========================================
+        # STEP 3: RENDER PREVIEW PAGE
+        # ==========================================
         return render_template('review_bank.html', actions=[operation_details])
+        
     except Exception as e:
         flash(f"Calculation Error: {e}", "danger")
-        return redirect(url_for('dashboard'))
-
-
+        return redirect(url_for('reconciliation'))
+    finally:
+        # 🔥 The Ultimate Safety Net: Agar code crash hua toh bhi lock nahi hoga
+        if conn:
+            conn.close()
 # Finalization route: create invoices/sales from reviewed split data and show success output.
 import json
 
@@ -394,44 +499,102 @@ def finalize_bank_invoices():
         ops_json = request.form.getlist('op_data[]')
         generated_ids = [] 
         
+        now = datetime.now()
+        month_str = now.strftime("%Y-%m")
+
+        conn_seq = database.get_db_connection()
+        conn_seq.row_factory = sqlite3.Row
+        last_inv = conn_seq.execute("""
+            SELECT invoice_number FROM invoices 
+            WHERE invoice_number LIKE ? 
+            ORDER BY invoice_number DESC LIMIT 1
+        """, (f"FAC-{month_str}-%",)).fetchone()
+        conn_seq.close()
+
+        base_count = int(last_inv['invoice_number'].split('-')[-1]) if last_inv else 0
+        
         for op_str in ops_json:
             op = json.loads(op_str)
-            orig = op['original_op'] # Ye bank statement ki entry hai
-            
-            # 1. Pehle Bank Operation dhoonden ya create karein
-            conn = database.get_db_connection()
-            # Status ko MATCHED karna hai taake dobara use na ho
-            bank_op = conn.execute("SELECT id FROM bank_operations WHERE amount = ? AND operation_date = ? AND status = 'UNMATCHED' LIMIT 1", 
-                                 (orig['amount'], orig['date'])).fetchone()
-            
-            bank_op_id = bank_op['id'] if bank_op else None
+            orig = op['original_op'] 
 
-            # 2. Har split ke liye invoice aur sale link karein
+            # ==========================================
+            # 🔥 THE STRICT GUARDRAIL (FIXED SQLITE3.ROW ERROR)
+            # ==========================================
+            available_stock = database.get_consolidated_stock()
+            for split in op['splits']:
+                for item in split['items']:
+                    
+                    # 🔥 FIX: sqlite3.Row ko safely read karne ka tareeqa
+                    found_qty = 0
+                    for row in available_stock:
+                        s = dict(row) # Row ko pehle dictionary banayen
+                        s_name = s.get('name', s.get('item_name'))
+                        
+                        if s_name == item['name'] and s['cost_mad'] == item['price_ttc']:
+                            found_qty += s['quantity']
+                    
+                    if found_qty < item['qty']:
+                        # AGAR STOCK KAM HAI TOH FORAN CANCEL KAR DO!
+                        error_msg = f"""
+                        <div style='padding: 50px; text-align: center; font-family: sans-serif;'>
+                            <h2 style='color: #dc2626;'>❌ CRITICAL ERROR</h2>
+                            <p style='font-size: 18px;'>Stock unexpectedly unavailable for <b>{item['name']}</b>.</p>
+                            <p>Required: <b>{item['qty']}</b>, Found in Godown: <b>{found_qty}</b>.</p>
+                            <p style='color: #64748b;'>Process aborted safely. No invoices were generated and Check is NOT matched.</p>
+                            <a href='/reconciliation' style='display: inline-block; margin-top: 20px; padding: 10px 20px; background: #0f172a; color: white; text-decoration: none; border-radius: 8px;'>Go Back</a>
+                        </div>
+                        """
+                        return error_msg
+            # ==========================================
+            
+            # STEP 1: Bank Operation ID
+            conn1 = database.get_db_connection()
+            bank_op = conn1.execute("SELECT id FROM bank_operations WHERE amount = ? AND operation_date = ? AND status = 'UNMATCHED' LIMIT 1", 
+                                 (orig['amount'], orig['date'])).fetchone()
+            bank_op_id = bank_op['id'] if bank_op else None
+            conn1.close()
+
+            # STEP 2: Invoices Banao aur Stock Minus Karo
             for index, split in enumerate(op['splits']):
-                inv_no = get_next_invoice_number()
                 
-                # Invoice save karte waqt bank_operation_id lazmi dalein
-                conn.execute("""
+                base_count += 1 
+                inv_no = f"FAC-{month_str}-{str(base_count).zfill(3)}"
+                
+                conn2 = database.get_db_connection()
+                conn2.execute("""
                     INSERT INTO invoices (invoice_number, client_name, total_ttc, created_date, status, 
                                         bank_operation_id, part_no, total_parts) 
                     VALUES (?, ?, ?, ?, 'PAID', ?, ?, ?)
                 """, (inv_no, orig['description'], split['final_ttc'], orig['date'], bank_op_id, index+1, len(op['splits'])))
+                conn2.commit()
+                conn2.close()
                 
-                # Stock deduction with item_id for audit
+                # Stock Minus
                 for item in split['items']:
-                    database.record_sale_fifo(item['name'], item['price_ht'], item['qty'], inv_no)
+                    database.record_sale_fifo(item['name'], item['price_ttc'], item['qty'], inv_no)
+                
+                generated_ids.append(inv_no)
             
-            # 3. Bank status update karein
+            # STEP 3: Bank Operation ko MATCHED mark karo
             if bank_op_id:
-                conn.execute("UPDATE bank_operations SET status = 'MATCHED' WHERE id = ?", (bank_op_id,))
+                conn3 = database.get_db_connection()
+                conn3.execute("UPDATE bank_operations SET status = 'MATCHED' WHERE id = ?", (bank_op_id,))
+                conn3.commit()
+                conn3.close()
             
-            conn.commit()
-            conn.close()
-            generated_ids.append(inv_no)
+            # STEP 4: Scanned Check ko MATCHED mark karo (Agar exist karta hai)
+            if 'matched_check' in op and op['matched_check']:
+                chk_id = op['matched_check']['id']
+                conn4 = database.get_db_connection()
+                conn4.execute("UPDATE scanned_checks SET status = 'MATCHED' WHERE id = ?", (chk_id,))
+                conn4.commit()
+                conn4.close()
 
         return render_template('sale_success.html', invoices=generated_ids)
+        
     except Exception as e:
-        return f"Error: {e}"
+        print(f"Finalize Error: {e}")
+        return f"Error Generating Invoice: {e}"
 
 @app.route('/new_sale')
 @login_required
@@ -871,24 +1034,30 @@ def reconciliation():
     suggestions = []
     search_amount = request.form.get('amount')
     search_desc = request.form.get('description', '') 
+    search_date = request.form.get('op_date', '')  
     
     unmatched_ops = database.get_unmatched_bank_ops()
 
+    conn = database.get_db_connection()
+    conn.row_factory = sqlite3.Row
+    
+    try:
+        # 🔥 OPTIMIZATION: Ab database se sirf "PENDING" checks aayenge. 
+        # Matched checks ab History page par shift ho gaye hain!
+        scanned_checks = conn.execute("SELECT * FROM scanned_checks WHERE status = 'PENDING' ORDER BY date DESC").fetchall()
+    except:
+        scanned_checks = []
+
+    matched_pending_checks = [] 
+
     if request.method == 'POST' and search_amount:
         amt = float(search_amount)
-        conn = database.get_db_connection()
-        conn.row_factory = sqlite3.Row
         
-        # Step 1: Try direct amount match against unpaid single invoices.
+        # --- Existing Invoice Search Logic ---
         query = "SELECT * FROM invoices WHERE status = 'UNPAID' AND total_ttc BETWEEN ? AND ?"
-        results = conn.execute(query, (amt - 5, amt + 5)).fetchall()
+        results = list(conn.execute(query, (amt - 5, amt + 5)).fetchall())
 
-        # Step 2: Fallback strategy for split sales when no direct single-invoice match exists.
-        # This avoids missing valid matches where payments map to grouped/split invoices.
         if not results:
-            print(f"DEBUG: No single invoice found for {amt}. Checking Split Sales...")
-            
-            # Find sale rows whose computed total is within tolerance window.
             sales_query = """
                 SELECT s.*, i.client_name, i.created_date 
                 FROM sales s
@@ -896,31 +1065,84 @@ def reconciliation():
                 WHERE (s.quantity_sold * s.cost_mad) BETWEEN ? AND ?
             """
             matched_sales = conn.execute(sales_query, (amt - 5, amt + 5)).fetchall()
-            
             for sale in matched_sales:
-                # Use created_date with client_name to fetch the exact split group and avoid old-invoice collisions.
                 inv_query = "SELECT * FROM invoices WHERE client_name = ? AND created_date = ? AND status = 'UNPAID'"
                 linked_invoices = conn.execute(inv_query, (sale['client_name'], sale['created_date'])).fetchall()
-                
                 for inv in linked_invoices:
                     inv_dict = dict(inv)
                     inv_dict['client_name'] = f"{inv_dict['client_name']} (Split Part)"
-                    # Prevent duplicate invoice suggestions in the merged result list.
-                    if inv_dict['invoice_number'] not in [r['invoice_number'] for r in results if 'invoice_number' in r]:
+                    existing_inv_numbers = [dict(r).get('invoice_number') for r in results]
+                    if inv_dict['invoice_number'] not in existing_inv_numbers:
                         results.append(inv_dict)
-        # Rank candidate invoices by name/description confidence score.
+                        
         for inv in results:
             inv_dict = dict(inv)
-            score = calculate_confidence(inv_dict['client_name'], search_desc)
+            try:
+                score = calculate_confidence(inv_dict['client_name'], search_desc)
+            except NameError:
+                score = 0 
             inv_dict['confidence'] = score
             suggestions.append(inv_dict)
 
-        conn.close()
+        # Multiple Check Search
+        try:
+            check_matches = conn.execute("SELECT * FROM scanned_checks WHERE status = 'PENDING' AND amount = ?", (amt,)).fetchall()
+            
+            if len(check_matches) == 1:
+                matched_pending_checks.append(dict(check_matches[0]))
+            elif len(check_matches) > 1:
+                for c in check_matches:
+                    client_name_clean = c['client_name'].replace(" ", "").upper()
+                    search_desc_clean = search_desc.replace(" ", "").upper()
+                    
+                    if client_name_clean in search_desc_clean or search_desc_clean in client_name_clean:
+                        matched_pending_checks.append(dict(c))
+        except Exception as e:
+            print(f"Error finding check: {e}")
 
+    conn.close()
     suggestions.sort(key=lambda x: x.get('confidence', 0), reverse=True)
-    return render_template('reconciliation.html', suggestions=suggestions, 
-                           unmatched_ops=unmatched_ops, search_amount=search_amount,
-                           search_description=search_desc)
+    
+    return render_template('reconciliation.html', 
+                           suggestions=suggestions, 
+                           unmatched_ops=unmatched_ops, 
+                           scanned_checks=scanned_checks,  
+                           search_amount=search_amount,
+                           search_description=search_desc,
+                           search_date=search_date,
+                           matched_pending_checks=matched_pending_checks)
+
+
+# ==========================================
+# 🔥 THE NEW ARCHIVE / HISTORY ROUTE
+# ==========================================
+@app.route('/history')
+@login_required
+def history():
+    try:
+        conn = database.get_db_connection()
+        conn.row_factory = sqlite3.Row
+        
+        # 1. Saari Invoices uthao
+        invoices = conn.execute("SELECT * FROM invoices ORDER BY invoice_number DESC").fetchall()
+        
+        # 2. Sirf wo Checks uthao jo MATCHED ho chuke hain
+        matched_checks = conn.execute("SELECT * FROM scanned_checks WHERE status = 'MATCHED' ORDER BY date DESC").fetchall()
+        
+        # 3. 🔥 THE FIX: Sirf wo Bank Entries uthao jo MATCHED ho chuki hain
+        matched_ops = conn.execute("SELECT * FROM bank_operations WHERE status = 'MATCHED' ORDER BY operation_date DESC").fetchall()
+        
+        conn.close()
+        
+        # Teeno cheezein template ko bhej do
+        return render_template('history.html', 
+                               invoices=invoices, 
+                               matched_checks=matched_checks, 
+                               matched_ops=matched_ops)
+                               
+    except Exception as e:
+        print(f"History Error: {e}")
+        return f"Error loading history: {e}"
 @app.route('/confirm_match/<int:inv_id>', methods=['POST'])
 @login_required
 def confirm_match(inv_id):
@@ -1049,43 +1271,60 @@ def quick_bank_scan():
             'matches': matches,
             'status': 'success'
         })
+    
 
     except Exception as e:
         return jsonify({'error': str(e)}), 500
-
-@app.route('/save_scanned_check', methods=['POST'])
-@login_required
-def save_scanned_check():
-    try:
-        amount = float(request.form.get('amount', 0))
-        date = request.form.get('date')
-        payer_name = request.form.get('payer_name', 'Unknown').strip().upper() # Capture payer name from form for reconciliation context.
-        
-        conn = database.get_db_connection()
-        # Store payer name in description for text-based matching and traceability.
-        conn.execute('''
-            INSERT INTO bank_operations (operation_date, amount, description, status) 
-            VALUES (?, ?, ?, 'UNMATCHED')
-        ''', (date, amount, payer_name))
-        conn.commit()
-        conn.close()
-        
-        return redirect(url_for('reconciliation')) # Return to matching queue immediately after save.
-    except Exception as e:
-        return f"Error saving check: {str(e)}"
+    finally:
+        # 🔥 Ye line DB connection ko har haal mein close karegi
+        if conn:
+            conn.close()
     
-@app.route('/delete_operation/<int:op_id>', methods=['POST'])
+
+@app.route('/scan_check_preview', methods=['POST'])
 @login_required
-def delete_operation(op_id):
+def scan_check_preview():
+    # Ye function database mein save nahi karega, sirf AI se parh kar wapis UI ko bhejega
+    if 'file' not in request.files:
+        return jsonify({'status': 'error', 'error': 'No file uploaded'})
+    
+    file = request.files['file']
+    file_path = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
+    file.save(file_path)
+    
     try:
+        check_data = ai_engine.scan_single_check(file_path) 
+        if check_data and 'name' in check_data:
+            return jsonify({'status': 'success', 'data': check_data})
+        else:
+            return jsonify({'status': 'error', 'error': 'Could not read properly.'})
+    except Exception as e:
+        return jsonify({'status': 'error', 'error': str(e)})
+
+@app.route('/save_manual_check', methods=['POST'])
+@login_required
+def save_manual_check():
+    # Ye function Manual Entry aur AI confirmed entry dono ko save karega
+    try:
+        name = request.form.get('name').upper()
+        amt = float(request.form.get('amount', 0))
+        date = request.form.get('date')
+        ref = request.form.get('check_number', 'N/A')
+        
         conn = database.get_db_connection()
-        conn.execute('DELETE FROM bank_operations WHERE id = ?', (op_id,))
+        conn.execute('''
+            INSERT INTO scanned_checks (client_name, amount, date, check_number, status)
+            VALUES (?, ?, ?, ?, 'PENDING')
+        ''', (name, amt, date, ref))
         conn.commit()
         conn.close()
-        # Return user to reconciliation view after deleting operation.
-        return redirect(url_for('reconciliation'))
+        
+        flash("Check saved successfully!", "success")
     except Exception as e:
-        return f"Error deleting record: {str(e)}"
+        flash(f"Error saving check: {str(e)}", "danger")
+        
+    return redirect(url_for('reconciliation'))
+    
     
 # Helper: Generate next month-scoped invoice number.
 def get_next_invoice_number():
@@ -1112,48 +1351,60 @@ def view_invoice(inv_no):
         conn.close()
         return f"Error: Invoice {inv_no} not found."
 
-    # 2) Load invoice items; for split parts without rows, fallback to part 1 item lines.
+    # 2) Load invoice items; for split parts without rows, fallback to part 1.
     items_db = conn.execute("SELECT * FROM sales WHERE transaction_id = ?", (inv_no,)).fetchall()
     if not items_db and invoice['total_parts'] > 1:
         part1_inv = conn.execute("SELECT invoice_number FROM invoices WHERE client_name = ? AND created_date = ? AND part_no = 1", (invoice['client_name'], invoice['created_date'])).fetchone()
         if part1_inv:
             items_db = conn.execute("SELECT * FROM sales WHERE transaction_id = ?", (part1_inv['invoice_number'],)).fetchall()
 
+    # 🔥 THE NEW FIX: Consolidate duplicate items (FIFO batches) into single lines
+    consolidated_items = {}
+    for row in items_db:
+        name = row['item_name']
+        true_ht_price = row['cost_mad'] / 1.20
+        # Create a unique key for grouping by Name and Price
+        key = f"{name}_{true_ht_price:.2f}"
+
+        if key in consolidated_items:
+            consolidated_items[key]['quantity_sold'] += row['quantity_sold']
+            consolidated_items[key]['total_mad'] += (row['quantity_sold'] * true_ht_price)
+        else:
+            consolidated_items[key] = {
+                'item_name': name,
+                'quantity_sold': row['quantity_sold'],
+                'cost_mad': true_ht_price,
+                'total_mad': row['quantity_sold'] * true_ht_price
+            }
+
     formatted_items = []
+    total_items_ht = 0
     
-    # Split invoice rendering strategy.
-    # Show reference item lines with zero price, then append a single billable HT line for that part.
+    # List consolidated items
+    for item in consolidated_items.values():
+        formatted_items.append(item)
+        total_items_ht += item['total_mad']
+    
+    # Split invoice rendering strategy (Adjustment Line)
     if invoice['total_parts'] > 1:
-        # A) Display all items as descriptive lines (price 0) for readability.
-        for row in items_db:
-            formatted_items.append({
-                'item_name': f"{row['item_name']}", 
-                'quantity_sold': row['quantity_sold'],
-                'cost_mad': 0.0,  
-                'total_mad': 0.0
-            })
-            
-        # B) Append the actual billed amount using HT value for accounting correctness.
         true_ht_total = invoice['total_ttc'] / 1.20
-        formatted_items.append({
-            'item_name': f"MONTANT FACTURÉ (Partie {invoice['part_no']} sur {invoice['total_parts']})",
-            'quantity_sold': 1,
-            'cost_mad': true_ht_total,      # HT unit value for billed line.
-            'total_mad': true_ht_total      # HT total value for billed line.
-        })
+        adjustment_ht = true_ht_total - total_items_ht
         
-    else:
-        # Single-part invoice: convert TTC unit price to HT for display/report consistency.
-        for row in items_db:
-            true_ht_price = row['cost_mad'] / 1.20
+        # Add deduction/adjustment line if math is unbalanced
+        if abs(adjustment_ht) > 0.01:
+            if adjustment_ht > 0:
+                line_name = "Ajustement de Solde (Régularisation du montant manquant)"
+            else:
+                line_name = f"Ajustement de fractionnement (Déduction pour la Partie {invoice['part_no']} sur {invoice['total_parts']})"
+
             formatted_items.append({
-                'item_name': row['item_name'],
-                'quantity_sold': row['quantity_sold'],
-                'cost_mad': true_ht_price,                               # HT unit price.
-                'total_mad': row['quantity_sold'] * true_ht_price        # HT line total.
+                'item_name': line_name,
+                'quantity_sold': 1,
+                'cost_mad': adjustment_ht,      
+                'total_mad': adjustment_ht      
             })
 
-    # Final financial calculations for template totals.
+    # Final financial calculations
     total_ttc = invoice['total_ttc']
     ht = total_ttc / 1.20
     tva = total_ttc - ht
@@ -1267,5 +1518,35 @@ def add_manual_bank_entry():
         flash(f"Error adding manual entry: {str(e)}", "danger")
         
     return redirect(url_for('reconciliation'))
+
+@app.route('/delete_check/<int:chk_id>', methods=['POST'])
+@login_required
+def delete_check(chk_id):
+    try:
+        conn = database.get_db_connection()
+        conn.execute('DELETE FROM scanned_checks WHERE id = ?', (chk_id,))
+        conn.commit()
+        conn.close()
+        flash("Check deleted successfully.", "success")
+    except Exception as e:
+        flash(f"Error deleting check: {e}", "danger")
+    
+    # 🔥 FIX: Agar user History page se aaya hai toh wahin bhejo, warna Reconciliation par
+    return redirect(request.referrer or url_for('reconciliation'))
+
+@app.route('/delete_operation/<int:op_id>', methods=['POST'])
+@login_required
+def delete_operation(op_id):
+    try:
+        conn = database.get_db_connection()
+        conn.execute('DELETE FROM bank_operations WHERE id = ?', (op_id,))
+        conn.commit()
+        conn.close()
+        flash("Entry deleted successfully.", "success")
+    except Exception as e:
+        flash(f"Error deleting entry: {e}", "danger")
+    
+    # 🔥 FIX: Jis page se delete kiya, wahin wapas jao
+    return redirect(request.referrer or url_for('reconciliation'))
 if __name__ == '__main__':
         app.run(debug=True, port=5000)

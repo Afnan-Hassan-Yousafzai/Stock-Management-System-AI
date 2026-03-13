@@ -2,6 +2,7 @@ import os
 import io
 import json
 import base64
+import PIL
 import anthropic
 from PIL import Image
 from pdf2image import convert_from_path
@@ -35,6 +36,7 @@ def get_pages_as_base64(file_path):
         return []
 
 def call_claude_ai_multi(base64_images, prompt):
+    import re  # 🔥 Ye naya import zaroori hai JSON filter karne ke liye
     if not ANTHROPIC_API_KEY: return None
     client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
     content_list = []
@@ -44,20 +46,35 @@ def call_claude_ai_multi(base64_images, prompt):
 
     try:
         response = client.messages.create(
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-4-6", # Aapka apna model
             max_tokens=4096,
             temperature=0,
             system="You are a financial auditor proficient in English and French. Extract data and return ONE unified JSON object. No conversational text.",
             messages=[{"role": "user", "content": content_list}]
         )
         raw_text = response.content[0].text.strip()
+        
+        # Aapka purana Markdown cleanup logic (safe rakha hai)
         if raw_text.startswith("```"):
             raw_text = raw_text.replace("```json", "").replace("```", "").strip()
-        return json.loads(raw_text)
+            
+        # 🔥 THE BULLETPROOF FIX: Sirf Brackets { } ya [ ] ke andar ka text uthao
+        match = re.search(r'\{.*\}|\[.*\]', raw_text, re.DOTALL)
+        if match:
+            clean_json = match.group(0)
+        else:
+            clean_json = raw_text
+
+        return json.loads(clean_json)
+        
     except Exception as e:
         print(f"[❌ AI ERROR] API Call failed: {e}")
+        # Debugging ke liye: Agar error aaye toh terminal mein dikhaye AI ne asal mein likha kya tha
+        try:
+            print(f"[🔍 RAW AI OUTPUT] \n{raw_text}")
+        except:
+            pass
         return None
-
 # ==========================================
 # Section 1: ABC Costs / Financials
 # ==========================================
@@ -150,9 +167,15 @@ Return ONLY this JSON structure:
 }
 """
     
-    # Model update for best accuracy
+    # AI API Call
     result = call_claude_ai_multi(pages_b64, prompt)
     
+    # 🔥 THE BULLETPROOF FIX: Check if AI returned None (Overloaded)
+    if result is None:
+        print("[❌ AI ERROR] AI Engine is overloaded or returned None. Aborting safely.")
+        return None, 0
+
+    # Initialize final_data safely now that we know 'result' exists
     final_data = {
         'items': [],
         'currency': result.get('currency', 'USD'),
@@ -160,12 +183,10 @@ Return ONLY this JSON structure:
         'customs': float(result.get('costs', {}).get('customs', 0)),
         'logistics': float(result.get('costs', {}).get('logistics', 0)),
         'tva': float(result.get('costs', {}).get('tva', 0)),
-        'other_fees': float(result.get('costs', {}).get('other_fees', 0)),
+        'other_taxes': float(result.get('costs', {}).get('other_fees', 0)),
         'total_ttc_ai': float(result.get('grand_total', 0))
     }
     
-    final_accuracy = 0
-
     final_accuracy = 0
 
     try:
@@ -180,13 +201,13 @@ Return ONLY this JSON structure:
             })
         final_data['items'] = items
         
-        # 2. Saare "Audit Fields" nikalain (Prompt ke mutabiq)
+        # 2. Saare "Audit Fields" double check
         costs = result.get('costs', {})
         final_data['freight'] = float(costs.get('freight', 0))
         final_data['customs'] = float(costs.get('customs', 0))
         final_data['logistics'] = float(costs.get('logistics', 0))
         final_data['tva'] = float(costs.get('tva', 0))
-        final_data['other_taxes'] = float(costs.get('other_fees', 0)) # Is mein Taxe Regional shamil hai
+        final_data['other_taxes'] = float(costs.get('other_fees', 0)) 
         
         final_data['total_ttc_ai'] = float(result.get('grand_total', 0))
 
@@ -208,31 +229,24 @@ Return ONLY this JSON structure:
             line_math_ok = all(abs((i['qty'] * i['price']) - i['total']) < 0.1 for i in items)
             
             # Check B: Global accuracy (Calculated Sum == Document Grand Total)
-            # 0.5 tolerance is kept for minor rounding in PDFs
+            # 0.5 tolerance for rounding
             total_reconciled = abs(calculated_total - final_data['total_ttc_ai']) < 0.5
             
             if line_math_ok and total_reconciled:
-                # 🚀 AGAR HISAB BARABAR HAI, TOH AI CONFIDENCE KO IGNORE KAREIN
                 final_accuracy = 100
-                print(f"[✅ AUDIT PASSED] Math matches document exactly. Accuracy: 100%")
+                print(f"[✅ AUDIT PASSED] Math matches document exactly.")
             else:
-                # Agar math match nahi ho raha (jaise wo 81 ya 540 miss ho jayein)
-                # Toh score gira kar warning dein
+                # Math mismatch alert
                 final_accuracy = min(result.get("confidence", 85), 85)
                 diff = abs(calculated_total - final_data['total_ttc_ai'])
                 print(f"[⚠️ AUDIT WARNING] Math Mismatch! Difference: {round(diff, 2)}")
 
     except Exception as e:
-        print(f"[❌ CRITICAL ERROR] Parsing failed: {e}")
+        print(f"[❌ CRITICAL ERROR] Data parsing logic failed: {e}")
         final_accuracy = 50 
 
     return final_data, final_accuracy 
-# ==========================================
-# Section 3: Bank Operations Extraction
-# ==========================================
-# ==========================================
-# Section 3: Bank Operations Extraction (Updated for 4 Categories)
-# ==========================================
+
 # ==========================================
 # Section 3: Bank Operations Extraction (Updated for Attijariwafa/Moroccan Banks)
 # ==========================================
@@ -240,7 +254,6 @@ def extract_bank_operations(file_path):
     pages_b64 = get_pages_as_base64(file_path)
     if not pages_b64: return []
 
-    # 🔥 SUPER PROMPT FOR MOROCCAN STATEMENTS
     # 🔥 SUPER PROMPT FOR MOROCCAN STATEMENTS (NAME CLEANUP INCLUDED)
     prompt = """
     Analyze this Moroccan bank statement (Attijariwafa). 
@@ -329,3 +342,53 @@ def extract_check_details(file_path):
     
     result = call_claude_ai_multi(pages_b64, prompt)
     return result
+
+def scan_single_check(file_path):
+    import json
+    
+    print(f"Scanning check from: {file_path}")
+    
+    # 🔥 FIX: Direct file read karne ke bajaye, apna converter use kiya 
+    # (Ye automatically har PNG/PDF ko JPEG bna kar Claude ko dega)
+    pages_b64 = get_pages_as_base64(file_path)
+    if not pages_b64:
+        print("[❌ FILE READ ERROR] Could not read or convert image.")
+        return None
+        
+    prompt = """
+    Analyze this image of a bank check, Lettre Cheque, or LCN.
+    Extract the following information:
+    1. 'name': The name of the payer (Client Name or Company). Remove titles like MR, MME, SA, SARL.
+    2. 'amount': The exact numerical amount in DH (Float format, e.g., 15000.00).
+    3. 'date': The date written on the check (Format: YYYY-MM-DD). If no date is found, use today's date.
+    4. 'check_number': The check reference number (usually at the bottom). If not found, return "N/A".
+
+    Return ONLY a valid JSON object in this exact structure, with NO extra text:
+    {
+        "name": "CLEAN CLIENT NAME",
+        "amount": 15000.00,
+        "date": "2025-05-15",
+        "check_number": "12345678"
+    }
+    """
+    
+    try:
+        # Pura pages_b64 list bhej rahe hain
+        result = call_claude_ai_multi(pages_b64, prompt)
+        
+        # JSON parsing
+        if isinstance(result, str):
+            clean_json = result.replace("```json", "").replace("```", "").strip()
+            data = json.loads(clean_json)
+        elif isinstance(result, dict):
+            data = result
+        else:
+            print("[❌ AI FORMAT ERROR] Unknown format returned by AI")
+            return None
+            
+        print(f"[✅ CHECK SCANNED SUCCESSFULLY] Name: {data.get('name')}, Amount: {data.get('amount')}")
+        return data
+
+    except Exception as e:
+        print(f"[❌ AI CHECK SCAN ERROR] Check Terminal: {e}")
+        return None

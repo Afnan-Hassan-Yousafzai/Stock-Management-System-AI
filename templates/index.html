@@ -23,16 +23,14 @@
                             <i class="bi bi-list-check me-2 text-primary"></i>Document Category
                         </label>
                         <select name="doc_type" class="form-select form-select-lg border-2 shadow-sm" required style="border-radius: 12px;">
-    
                             <option value="factory" selected>🏭 Factory Invoice (Items & Prices)</option>
                             
-                            <option value="bank">🏦 Bank Statements / Cheques</option>
+                            <option value="bank">🏦 Bank Statements (Monthly PDF)</option>
                             
                             <option value="costs">🚚 ABC Costs / Customs / Government Docs</option>
-                            
                         </select>
                         <div class="form-text text-muted mt-2">
-                            <i class="bi bi-info-circle me-1"></i> Select the type for optimized extraction and database entry.
+                            <i class="bi bi-info-circle me-1"></i> Note: For scanning physical Checks/Drafts, please use the Smart Match.
                         </div>
                     </div>
 
@@ -66,21 +64,19 @@
         
         <div class="mt-4 text-center">
             <p class="text-muted small">
-                <i class="bi bi-shield-lock me-1"></i> Your documents are  processed on Claude(AI).
+                <i class="bi bi-shield-lock me-1"></i> Your documents are processed on Claude (AI).
             </p>
         </div>
     </div>
 </div>
 
 <script>
-    // Enable upload progress UI and disable repeat submit while AI extraction is running.
     document.querySelector('form').onsubmit = function() {
         document.getElementById('uploadProgress').classList.remove('d-none');
         document.getElementById('submitBtn').disabled = true;
         document.getElementById('submitBtn').innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Processing...';
     };
 
-    // Update selected-file label immediately so users can confirm the uploaded document.
     document.getElementById('fileInput').addEventListener('change', function(e) {
         let fileName = e.target.files[0] ? e.target.files[0].name : "No file selected";
         let displayLabel = document.getElementById('fileNameDisplay');

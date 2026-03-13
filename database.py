@@ -78,7 +78,18 @@ def init_db():
         part_no INTEGER DEFAULT 1,
         total_parts INTEGER DEFAULT 1
     )''')
-
+ # Naya Table: Scanned Checks Portfolio ke liye
+    conn.execute('''
+            CREATE TABLE IF NOT EXISTS scanned_checks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_name TEXT NOT NULL,
+                amount REAL NOT NULL,
+                date TEXT NOT NULL,
+                check_number TEXT,
+                status TEXT DEFAULT 'PENDING',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
 
 
     # 5) Create bank_operations table for reconciliation pipeline.
@@ -298,6 +309,9 @@ def update_stock_after_sale(stock_id, qty_sold):
     except Exception as e:
         print(f"Error updating/deleting stock: {e}")
         return False
+    finally:        # 🔥 Ultimate safety net to prevent DB locks in case of unexpected errors.
+        if conn:
+            conn.close()
     
 def get_sales_by_month(month, year=None):
     conn = get_db_connection()
@@ -366,26 +380,34 @@ def get_total_qty_by_name_and_cost(name, cost_mad):
 
 # FIFO sale recorder scoped to a specific name+cost batch sequence.
 def record_sale_fifo(name, cost_mad, total_qty_to_sell, t_id):
-    conn = get_db_connection()
-    batches = conn.execute('SELECT * FROM stock WHERE TRIM(UPPER(name)) = ? AND cost_mad = ? ORDER BY id ASC', 
-                          (name.strip().upper(), cost_mad)).fetchall()
-    remaining = total_qty_to_sell
-    for batch in batches:
-        if remaining <= 0: break
-        take = min(batch['quantity'], remaining)
+    conn = None
+    try:
+        conn = get_db_connection()
+        batches = conn.execute('SELECT * FROM stock WHERE TRIM(UPPER(name)) = ? AND cost_mad = ? ORDER BY id ASC', 
+                              (name.strip().upper(), cost_mad)).fetchall()
+        remaining = total_qty_to_sell
         
-        # Persist item_id linkage to maintain batch-level traceability.
-        conn.execute('''INSERT INTO sales (transaction_id, item_id, item_name, quantity_sold, cost_mad, price_usd, sale_date) 
-                        VALUES (?, ?, ?, ?, ?, ?, datetime('now'))''', 
-                     (t_id, batch['id'], batch['name'], take, batch['cost_mad'], batch['price_usd']))
-        
-        conn.execute('UPDATE stock SET quantity = quantity - ? WHERE id = ?', (take, batch['id']))
-        remaining -= take
-        
-    conn.execute('DELETE FROM stock WHERE quantity <= 0')
-    conn.commit()
-    conn.close()
-    return True
+        for batch in batches:
+            if remaining <= 0: break
+            take = min(batch['quantity'], remaining)
+            
+            conn.execute('''INSERT INTO sales (transaction_id, item_id, item_name, quantity_sold, cost_mad, price_usd, sale_date) 
+                            VALUES (?, ?, ?, ?, ?, ?, datetime('now'))''', 
+                         (t_id, batch['id'], batch['name'], take, batch['cost_mad'], batch['price_usd']))
+            
+            conn.execute('UPDATE stock SET quantity = quantity - ? WHERE id = ?', (take, batch['id']))
+            remaining -= take
+            
+        conn.execute('DELETE FROM stock WHERE quantity <= 0')
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"Error in record_sale_fifo: {e}")
+        return False
+    finally:
+        # 🔥 The Ultimate Lock Breaker
+        if conn:
+            conn.close()
 def get_recent_sales():
     """Return latest 10 dashboard sales using grouped rows for split-sale readability."""
     conn = get_db_connection()
@@ -457,24 +479,25 @@ def confirm_reconciliation(invoice_id, amount_received):
 
 def get_master_name(raw_name):
     """Resolve AI-extracted raw item name to canonical stock/master item naming."""
-    conn = get_db_connection()
-    raw_name = raw_name.strip().upper()
-    
-    # 1) Try exact direct match against stock names.
-    res = conn.execute("SELECT name FROM stock WHERE UPPER(name) = ? LIMIT 1", (raw_name,)).fetchone()
-    if res:
-        conn.close()
-        return res['name'], "EXACT"
+    conn = None
+    try:
+        conn = get_db_connection()
+        raw_name = raw_name.strip().upper()
+        
+        # 1) Try exact direct match against stock names.
+        res = conn.execute("SELECT name FROM stock WHERE UPPER(name) = ? LIMIT 1", (raw_name,)).fetchone()
+        if res:
+            return res['name'], "EXACT"
 
-    # 2) If no direct match, check alias memory table.
-    res = conn.execute("SELECT master_item_name FROM item_aliases WHERE UPPER(alias_name) = ?", (raw_name,)).fetchone()
-    if res:
-        conn.close()
-        return res['master_item_name'], "ALIAS"
+        # 2) If no direct match, check alias memory table.
+        res = conn.execute("SELECT master_item_name FROM item_aliases WHERE UPPER(alias_name) = ?", (raw_name,)).fetchone()
+        if res:
+            return res['master_item_name'], "ALIAS"
 
-    conn.close()
-    return raw_name, "NEW"  # Return as NEW when no direct or alias mapping exists.
-
+        return raw_name, "NEW"  
+    finally:
+        if conn:
+            conn.close()
 def save_new_alias(alias, master):
     """Persist user-confirmed alias mapping for future AI normalization reuse."""
     conn = get_db_connection()

@@ -308,8 +308,10 @@
         
         <td class="pe-4 text-end">
             <div class="action-stack">
-                {% if sale.total_parts > 1 %}
-                <a href="/view_combined_invoice/{{ sale.invoice_number }}" target="_blank" class="btn-action" title="View Combined Master Invoice" style="background: #e0f2fe; color: #0369a1;">
+                {% if sale.total_parts > 1 and sale.part_no == 1 %}
+                <a href="/view_combined_invoice/{{ sale.invoice_number }}" target="_blank" 
+                class="btn-action" title="View Combined Master Invoice" 
+                style="background: #f5f3ff; color: #6366f1; border: 1px solid #ddd6fe;">
                     <i class="bi bi-layers-half"></i>
                 </a>
                 {% endif %}
