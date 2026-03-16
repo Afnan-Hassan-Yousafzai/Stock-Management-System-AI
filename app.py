@@ -389,26 +389,41 @@ def verify_bank_op():
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
         file.save(filepath)
 
-        # AI extracts ALL operations from statement
+        # Extraction start
         transactions = ai_engine.extract_bank_operations(filepath)
 
-        if not transactions:
-            flash("AI could not read the statement.", "danger")
+        # 🔥 SAFETY CHECK: AI Busy / Overloaded
+        if transactions is None:
+            flash("AI Engine is currently busy. Please wait 30 seconds and try again.", "warning")
             return redirect(url_for('upload_page'))
 
-        # Bulk saving logic: Poori list ko save kar dein
-        conn = database.get_db_connection()
-        for op in transactions:
-            conn.execute('''
-                INSERT INTO bank_operations (operation_date, amount, description, type, status) 
-                VALUES (?, ?, ?, ?, 'UNMATCHED')
-            ''', (op['date'], op['amount'], op['description'].upper(), op['type']))
-        conn.commit()
-        conn.close()
+        # 🔥 SAFETY CHECK: No data found
+        if not transactions:
+            flash("No income transactions found in this document. Please check the PDF.", "info")
+            return redirect(url_for('upload_page'))
 
-        flash(f"Successfully imported {len(transactions)} operations.", "success")
-        return redirect(url_for('reconciliation')) # Seedha reconciliation page par le jayein
-# Processing route: split a bank amount into invoice-sized chunks and preview proposed allocations.
+        # Bulk saving to database
+        try:
+            conn = database.get_db_connection()
+            for op in transactions:
+                # Ensure description is cleaned and capitalized
+                clean_desc = str(op.get('description', 'UNKNOWN')).upper()
+                
+                conn.execute('''
+                    INSERT INTO bank_operations (operation_date, amount, description, type, status) 
+                    VALUES (?, ?, ?, ?, 'UNMATCHED')
+                ''', (op['date'], op['amount'], clean_desc, op['type']))
+            conn.commit()
+            conn.close()
+
+            flash(f"Successfully imported {len(transactions)} operations into Smart Match.", "success")
+            return redirect(url_for('reconciliation'))
+            
+        except Exception as e:
+            flash(f"Database Error: {e}", "danger")
+            return redirect(url_for('upload_page'))
+
+    return redirect(url_for('upload_page'))
 @app.route('/process_bank_statement', methods=['POST'])
 @login_required
 def process_bank_statement():

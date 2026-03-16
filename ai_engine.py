@@ -254,67 +254,53 @@ def extract_bank_operations(file_path):
     pages_b64 = get_pages_as_base64(file_path)
     if not pages_b64: return []
 
-    # 🔥 SUPER PROMPT FOR MOROCCAN STATEMENTS (NAME CLEANUP INCLUDED)
+    # 🔥 DEDICATED PROMPT: Focused strictly on Table Rows & Mathematical merging
     prompt = """
     Analyze this Moroccan bank statement (Attijariwafa). 
-    Extract ALL CREDITED operations (incoming funds) ONLY from the 'الاعتمادات CREDIT' column.
+    Extract ALL incoming funds (CREDIT column) from the transaction tables.
 
-    CRITICAL NUMBER MERGING RULE:
-    Due to PDF scanning, amounts are often split across multiple lines. You MUST combine them.
-    Examples:
-    - '000,00' on one line and '300' on the next MUST be merged as 300000.00
-    - '700,00' on one line and '17' on the next MUST be merged as 17700.00
+    STRICT NUMBER MERGING:
+    Amounts in Attijariwafa PDFs are often split (e.g., thousands on one line, decimals on another). 
+    You MUST merge them: "300" + "000,00" = 300000.00.
 
-    CATEGORIZATION RULES:
-    - 'REMISE CHEQUE' or 'CHEQUE' -> Type: CHECK
-    - 'LCN' or 'EFFET' -> Type: DRAFT
-    - 'VIREMENT', 'VIR', 'VIR.WEB' -> Type: TRANSFER
-    - 'VERSEMENT' -> Type: DEPOSIT
+    CLEANING RULES:
+    - Remove "VIR.WEB RECU DE", "VIREMENT RECU DE", "VERSEMENT ESPECE", "REMISE CHEQUE".
+    - If a name is present (e.g. "YAAGOUBI"), return ONLY "YAAGOUBI".
+    - If only a number is present (e.g. "43111786"), return that number.
 
-    EXTRACTION RULES:
-    - 'date': YYYY-MM-DD
-    - 'description': HIGHLY IMPORTANT: Remove ALL bank jargon. Extract ONLY the Client Name, Company Name, or Check/LCN Reference Number. 
-      REMOVE these phrases completely: "VIR.WEB RECU DE", "VIREMENT RECU DE MR", "VIREMENT RECU DE", "VERSEMENT ESPECE DEPLACE", "VERSEMENT ESPECE N", "REMISE CHEQUE A ENC", "ENCAISSEMENT DE 1 LCN".
-      Examples of what you MUST output:
-      - "VIR.WEB RECU DE YAAGOUBI" -> "YAAGOUBI"
-      - "VIREMENT RECU DE MR LAANAYA SA" -> "LAANAYA SA"
-      - "VERSEMENT ESPECE DEPLACE ABDESLAM" -> "ABDESLAM"
-      - "VERSEMENT ESPECE DEPLACE ES SATTE" -> "ES SATTE"
-      - "REMISE CHEQUE A ENC 43111786" -> "43111786"
-      - "VERSEMENT ESPECE N 775144836" -> "775144836"
-      - "VERSEMENT ESPECE DEPLACE" -> "UNKNOWN CLIENT" (If no specific name is mentioned)
-    - 'amount': Float format (e.g., 300000.00).
-
-    Return ONLY a valid JSON object in this exact structure:
+    Return ONLY this JSON structure:
     {
         "transactions": [
-            {
-                "date": "YYYY-MM-DD", 
-                "description": "CLEAN NAME", 
-                "amount": 0.0, 
-                "type": "CHECK"
-            }
+            {"date": "YYYY-MM-DD", "description": "CLEAN NAME", "amount": 0.0, "type": "CHECK/TRANSFER/DEPOSIT"}
         ]
     }
     """
     
     import json
+    # API Call
     result = call_claude_ai_multi(pages_b64, prompt)
     
-    # Robust JSON parsing to prevent "0 entries" bug
+    # 🔥 FIX 1: AI Overload Safety
+    if result is None:
+        print("[❌ AI ERROR] Server overloaded. Could not process statement.")
+        return None 
+
     try:
+        # 🔥 FIX 2: Handle both Dictionary and Direct List responses
         if isinstance(result, dict) and "transactions" in result:
             transactions = result["transactions"]
-            print(f"[✅ SUCCESS] Extracted {len(transactions)} bank operations.")
-            return transactions
         elif isinstance(result, list):
-            # Sometimes AI directly returns the list
-            print(f"[✅ SUCCESS] Extracted {len(result)} bank operations.")
-            return result
+            transactions = result
+        else:
+            print("[❌ FORMAT ERROR] AI returned unexpected format.")
+            return []
+
+        print(f"[✅ SUCCESS] Extracted {len(transactions)} bank operations.")
+        return transactions
+
     except Exception as e:
-        print(f"[❌ AI PARSING ERROR]: {e}")
-        
-    return []
+        print(f"[❌ PARSING ERROR]: {e}")
+        return []
 # ==========================================
 # Section 4: Individual Check/Draft Extraction (New for Matching)
 # ==========================================
