@@ -2,7 +2,6 @@ import os
 import io
 import json
 import base64
-import PIL
 import anthropic
 from PIL import Image
 from pdf2image import convert_from_path
@@ -80,7 +79,7 @@ def call_claude_ai_multi(base64_images, prompt):
 # ==========================================
 def extract_financials(file_path):
     pages_b64 = get_pages_as_base64(file_path)
-    if not pages_b64: return "OTHER", 0.0, "", "UNKNOWN"
+    if not pages_b64: return "OTHER", 0.0, "", "UNKNOWN", 0.0 # Return 5 values now
 
     # Bilingual multi-category prompt optimized for cost-type classification and amount extraction.
     prompt = """
@@ -98,28 +97,41 @@ def extract_financials(file_path):
        - For others: Extract the 'Net à payer' or 'Total TTC'.
        - Format amount as float, date as YYYY-MM-DD.
 
+    3. EXCHANGE RATE EXTRACTION (STRICT RULE FOR DUM/GOV DOCS):
+       - Look for 'Taux de change', 'Exchange Rate', or 'Taux' (usually USD to MAD).
+       - Extract as a decimal float (e.g., 10.15, 9.85). If not found, return 0.0.
+
     Return EXACTLY this JSON:
     {
         "category": "FREIGHT/CUSTOMS/LOGISTICS/OTHER",
         "found_amount": 0.0,
         "formatted_date": "YYYY-MM-DD",
-        "extracted_name": "Entity Name"
+        "extracted_name": "Entity Name",
+        "exchange_rate": 0.0
     }
     """
     
     result = call_claude_ai_multi(pages_b64, prompt)
     
+    # 🔥 Safety Check: Agar AI overload ki wajah se None bhej de
+    if result is None:
+        print("[❌ AI ERROR] Server overloaded. Could not process financial document.")
+        return "OTHER", 0.0, "", "UNKNOWN", 0.0
+
     if result:
         # Read normalized fields with safe defaults when keys are missing.
         category = result.get("category", "OTHER")
-        amount = result.get("found_amount", 0.0)
+        amount = float(result.get("found_amount", 0.0))
         date = result.get("formatted_date", "")
         name = result.get("extracted_name", "Unknown Entity")
         
-        print(f"[AI DETECTED] {category} | Amount: {amount} | From: {name}")
-        return category, amount, date, name
+        # Naya Exchange Rate Field
+        exchange_rate = float(result.get("exchange_rate", 0.0))
+        
+        print(f"[AI DETECTED] {category} | Amount: {amount} | From: {name} | Ex. Rate: {exchange_rate}")
+        return category, amount, date, name, exchange_rate
     
-    return "OTHER", 0.0, "", "UNKNOWN"
+    return "OTHER", 0.0, "", "UNKNOWN", 0.0
 # ==========================================
 # Section 2: Factory Invoice (D.U.M) - Multi-page extraction
 # ==========================================
@@ -264,14 +276,19 @@ def extract_bank_operations(file_path):
     You MUST merge them: "300" + "000,00" = 300000.00.
 
     CLEANING RULES:
-    - Remove "VIR.WEB RECU DE", "VIREMENT RECU DE", "VERSEMENT ESPECE", "REMISE CHEQUE".
-    - If a name is present (e.g. "YAAGOUBI"), return ONLY "YAAGOUBI".
-    - If only a number is present (e.g. "43111786"), return that number.
+    - "original_description": Extract the EXACT raw text line as it appears in the PDF (e.g., "VIREMENT RECU DE MR YAAGOUBI", "REMISE CHEQUE A ENC 43111786").
+    - "description": Remove "VIR.WEB RECU DE", "VIREMENT RECU DE", "VERSEMENT ESPECE", "REMISE CHEQUE". If a name is present (e.g. "YAAGOUBI"), return ONLY "YAAGOUBI". If only a number is present, return that number.
 
     Return ONLY this JSON structure:
     {
         "transactions": [
-            {"date": "YYYY-MM-DD", "description": "CLEAN NAME", "amount": 0.0, "type": "CHECK/TRANSFER/DEPOSIT"}
+            {
+                "date": "YYYY-MM-DD", 
+                "description": "CLEAN NAME", 
+                "original_description": "FULL RAW TEXT FROM BANK",
+                "amount": 0.0, 
+                "type": "CHECK/TRANSFER/DEPOSIT"
+            }
         ]
     }
     """

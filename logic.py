@@ -23,42 +23,67 @@ def calculate_confidence(invoice_name, bank_desc):
     return round(similarity * 100, 2)
 
 # ==========================================
-# Section 2: Landed Cost Calculations
+# Section 2: Landed Cost Calculations (True Cost Accounting Fix)
 # ==========================================
-def calculate_article_cost(price_usd, exchange_rate, total_fob, a_freight, b_logistics, c_douane):
-    """Calculates unit landed cost in MAD including 5% margin."""
-    base_price_mad = price_usd * exchange_rate
-    total_extras = a_freight + b_logistics + c_douane
-    
-    # Proportional allocation by FOB weight
-    proportional_share = (price_usd / total_fob) * total_extras
-    cost_in_mad = base_price_mad + proportional_share
-    
-    return round(cost_in_mad * 1.05, 2)
+def calculate_article_cost(price_usd, gov_doc_exchange_rate, total_pure_articles_usd, total_abc_mad):
+    """Calculates single unit landed cost perfectly using ABC Accounting."""
+    if total_pure_articles_usd <= 0: return 0
 
-def calculate_landed_costs(articles, exchange_rate, freight_a, logistics_b, douane_c):
-    """Batch calculation for factory invoice articles."""
-    total_fob = sum(float(item['price']) * float(item['qty']) for item in articles)
-    total_extras = float(freight_a) + float(logistics_b) + float(douane_c)
+    # 1. True base cost in MAD (Using exact Gov Doc Rate)
+    base_price_mad = price_usd * gov_doc_exchange_rate
+    
+    # 2. Item's weight percentage in the whole container (Pure USD basis)
+    weight_percentage = price_usd / total_pure_articles_usd 
+    
+    # 3. Proportional ABC share per unit
+    unit_abc_share = weight_percentage * total_abc_mad
+    
+    # 4. Final True Cost (+ 5% margin if required by business logic)
+    true_cost_mad = base_price_mad + unit_abc_share
+    
+    return round(true_cost_mad * 1.05, 2)
+
+def calculate_landed_costs(articles, gov_doc_exchange_rate, freight_a, logistics_b, douane_c):
+    """
+    Batch calculation for factory invoice articles.
+    🚨 THIS MUST ONLY BE CALLED WHEN GOV DOC IS UPLOADED (To get true Exchange Rate & ABC)
+    """
+    # STEP 1: Calculate "Pure Sum of Articles" (No Manufacturer Freight/Grand Total)
+    total_pure_articles_usd = sum(float(item['price']) * float(item['qty']) for item in articles)
+    
+    # Total ABC (Activity Based Costing) in MAD
+    total_abc_mad = float(freight_a) + float(logistics_b) + float(douane_c)
+    
     calculated_items = []
 
     for item in articles:
         price_usd = float(item['price'])
         qty = float(item['qty'])
         
-        base_cost_mad = (price_usd * exchange_rate) * 1.05
-        item_total_usd = price_usd * qty
-        weight_in_invoice = item_total_usd / total_fob
-        extra_cost_share = (weight_in_invoice * total_extras) / qty 
+        if qty <= 0: continue
+
+        # STEP 2: True Base Cost in MAD
+        base_cost_mad = price_usd * float(gov_doc_exchange_rate)
         
-        final_unit_cost = base_cost_mad + extra_cost_share
+        # STEP 3: Proportional ABC Distribution (Strictly based on pure article value)
+        item_total_usd = price_usd * qty
+        weight_in_invoice = item_total_usd / total_pure_articles_usd if total_pure_articles_usd > 0 else 0
+        
+        total_abc_for_this_item = weight_in_invoice * total_abc_mad
+        unit_abc_share = total_abc_for_this_item / qty 
+        
+        # STEP 4: Final Unit Cost
+        final_unit_cost = base_cost_mad + unit_abc_share
+        
+        # Applying 5% margin (Retained from original logic)
+        final_unit_cost_with_margin = final_unit_cost * 1.05
         
         calculated_items.append({
             'name': item['name'],
             'qty': qty,
             'price_usd': price_usd,
-            'final_cost_mad': round(final_unit_cost, 2),
-            'total_value_mad': round(final_unit_cost * qty, 2)
+            'final_cost_mad': round(final_unit_cost_with_margin, 2),
+            'total_value_mad': round(final_unit_cost_with_margin * qty, 2)
         })
         
     return calculated_items
@@ -85,132 +110,7 @@ def split_amount_for_invoices(total_amount):
         chunks.append(round(remaining, 2))
     return chunks
 
-def pick_stock_for_amount(target_ttc, available_stock):
-    import random
-    """
-    Client Requirement: 
-    1. Target HT = TTC / 1.20
-    2. FIFO Priority (Oldest batches first)
-    3. Random Item & Quantity selection
-    4. Tolerance: ±1 to 5 DH
-    """
-    target_ht = target_ttc / 1.20
-    tolerance = 5.0
-    
-    stock_pool = []
-    total_stock_ht = 0.0
 
-    # 🔥 FIX: sqlite3.Row ko pehle normal dictionary mein convert karein
-    for row in available_stock:
-        item = dict(row) 
-        if item['quantity'] > 0:
-            item_ht = item['cost_mad'] / 1.20  
-            total_stock_ht += (item['quantity'] * item_ht)
-            stock_pool.append({
-                'name': item.get('name', item.get('item_name')), 
-                'quantity': item['quantity'],
-                'price_ttc': item['cost_mad'], 
-                'price_ht': item_ht,           
-                'created_at': item.get('created_at', '')
-            })
-
-    # 1. Block if total stock value is insufficient
-    if total_stock_ht < target_ht:
-        return [], 0.0 
-
-    # 2. Sort by FIFO (Older batches first)
-    stock_pool.sort(key=lambda x: str(x['created_at']))
-    
-    current_ht = 0.0
-    selected_items_dict = {}
-    max_attempts = 5000 
-    attempts = 0
-    
-    # 3. Main Loop: Random selection with FIFO preference
-    while current_ht < (target_ht - tolerance) and attempts < max_attempts:
-        attempts += 1
-        remaining_ht = target_ht - current_ht
-        
-        valid_items = [item for item in stock_pool if item['price_ht'] <= (remaining_ht + tolerance) and item['quantity'] > 0]
-        
-        if not valid_items:
-            break 
-            
-        # Preference to FIFO: Take from the first 10 oldest items
-        pool_size = min(len(valid_items), 10)
-        picked_item = random.choice(valid_items[:pool_size]) 
-        
-        max_qty_possible = int((remaining_ht + tolerance) // picked_item['price_ht'])
-        actual_max = min(max_qty_possible, int(picked_item['quantity']))
-        
-        if actual_max <= 0:
-            continue
-            
-        # Pick a random quantity within limits
-        qty_to_take = random.randint(1, actual_max)
-        item_total_ht = qty_to_take * picked_item['price_ht']
-        
-        current_ht += item_total_ht
-        picked_item['quantity'] -= qty_to_take 
-        
-        name = picked_item['name']
-        # 🔥 FIX: Ab items Name aur Price dono se group honge!
-        item_key = f"{name}_{picked_item['price_ttc']}"
-        
-        if item_key in selected_items_dict:
-            selected_items_dict[item_key]['qty'] += qty_to_take
-            selected_items_dict[item_key]['total_ht'] += item_total_ht
-        else:
-            selected_items_dict[item_key] = {
-                'name': name,
-                'qty': int(qty_to_take),
-                'price_ht': picked_item['price_ht'],
-                'price_ttc': picked_item['price_ttc'],
-                'total_ht': item_total_ht
-            }
-
-    # 4. The "Greedy Filler" (Agar thora sa gap reh gaya ho toh usey zabardasti fill karo)
-    if abs(target_ht - current_ht) > tolerance:
-        remaining_ht = target_ht - current_ht
-        for item in stock_pool:
-            if remaining_ht <= tolerance: 
-                break
-            if item['quantity'] > 0 and item['price_ht'] <= (remaining_ht + tolerance):
-                max_q = int((remaining_ht + tolerance) // item['price_ht'])
-                take_q = min(max_q, int(item['quantity']))
-                if take_q > 0:
-                    add_ht = take_q * item['price_ht']
-                    current_ht += add_ht
-                    item['quantity'] -= take_q
-                    remaining_ht -= add_ht
-                    
-                    name = item['name']
-                    # 🔥 FIX: Greedy Filler mein bhi Name + Price se grouping
-                    item_key = f"{name}_{item['price_ttc']}"
-                    
-                    if item_key in selected_items_dict:
-                        selected_items_dict[item_key]['qty'] += take_q
-                        selected_items_dict[item_key]['total_ht'] += add_ht
-                    else:
-                        selected_items_dict[item_key] = {
-                            'name': name,
-                            'qty': int(take_q),
-                            'price_ht': item['price_ht'],
-                            'price_ttc': item['price_ttc'],
-                            'total_ht': add_ht
-                        }
-
-    # Final Security Check
-    if abs(target_ht - current_ht) > tolerance:
-        # Stock match completely failed
-        return [], 0.0
-
-    final_selection = list(selected_items_dict.values())
-    
-    # Calculate exact TTC from the perfectly matched HT sum
-    final_ttc = round(current_ht * 1.20, 2)
-    
-    return final_selection, final_ttc
 
 # ==========================================
 # Section 4: Bank & Check Matching

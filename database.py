@@ -9,10 +9,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, 'database.db')
 
 def get_db_connection():
-    # SQLite is used as a lightweight on-premise database with minimal operational overhead.
-    
-    # Ab yahan 'database.db' ki jagah DB_PATH use hoga
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30) # Timeout barha diya
+    conn.execute('PRAGMA journal_mode=WAL;') # 🔥 Write-Ahead Logging on (No more locks!)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -24,7 +22,7 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         batch_number TEXT UNIQUE,
         upload_date TEXT,
-        status TEXT DEFAULT 'PENDING'
+        status TEXT DEFAULT 'PENDING'        
     )''')
 
     # 2) Create company table for customer/vendor identity records.
@@ -76,7 +74,8 @@ def init_db():
         status TEXT DEFAULT 'UNPAID',
         bank_operation_id INTEGER,
         part_no INTEGER DEFAULT 1,
-        total_parts INTEGER DEFAULT 1
+        total_parts INTEGER DEFAULT 1,
+        internal_id TEXT
     )''')
  # Naya Table: Scanned Checks Portfolio ke liye
     conn.execute('''
@@ -87,6 +86,7 @@ def init_db():
                 date TEXT NOT NULL,
                 check_number TEXT,
                 status TEXT DEFAULT 'PENDING',
+                internal_id TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
@@ -98,6 +98,8 @@ def init_db():
         operation_date TEXT,
         amount REAL,
         description TEXT,
+        original_description TEXT, -- Naya Column: Asli Bank Text ke liye
+        internal_id TEXT,          -- Naya Column: TRX-1457 tracking number ke liye
         type TEXT, -- CHECK, TRANSFER, DEPOSIT, DRAFT
         status TEXT DEFAULT 'UNMATCHED',
         linked_invoice_id INTEGER
@@ -145,6 +147,9 @@ def init_db():
             role TEXT DEFAULT 'user'
         )
     ''')
+
+    conn.execute('''CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)''')
+    
     # Create item_aliases table to persist AI-name to master-name mappings.
     conn.execute('''CREATE TABLE IF NOT EXISTS item_aliases (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -174,20 +179,21 @@ def get_all_stock():
     conn.close()
     return stock
 
-def save_stock_batch(results):
-    """Saves calculated articles for V1 traceability"""
+def save_stock_batch(results, batch_id=None):
+    """Saves calculated articles directly into their specific File/Container"""
     conn = get_db_connection()
     cursor = conn.cursor()
     
     for item in results:
+        # 🔥 THE FIX: Ab data batch_id ke sath save hoga
         cursor.execute('''
-            INSERT INTO stock (name, quantity, price_usd, cost_mad, current_stock)
-            VALUES (?, ?, ?, ?, ?)
-        ''', (item['name'], item['quantity'], item['price_usd'], item['cost_mad'], item['quantity']))
+            INSERT INTO stock (batch_id, name, quantity, price_usd, cost_mad, current_stock)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (batch_id, item['name'], item['quantity'], item['price_usd'], item['cost_mad'], item['quantity']))
     
     conn.commit()
-    conn.close()  # Close connection only after the full batch insert transaction has been committed.
-    print("--- DATABASE: Stock batch saved successfully! ---")
+    conn.close() 
+    print(f"--- DATABASE: Stock batch saved successfully under Batch ID {batch_id}! ---")
 
 
 
@@ -268,6 +274,14 @@ def delete_sale_record(sale_id):
 def clear_all_stock():
      conn = get_db_connection()
      conn.execute('DELETE FROM stock')
+     conn.execute('DELETE FROM factory_invoices')
+     
+     # 🔥 THE FIX: Hash (Fingerprint) history ko bhi wipe karein taake dobara same file upload ho sakay
+     try:
+         conn.execute('DELETE FROM document_hashes')
+     except:
+         pass # In case table kisi wajah se na bani ho toh error na aaye
+         
      conn.commit()
      conn.close()
 
@@ -358,14 +372,22 @@ def get_sale_by_id(sale_id):
 # Consolidate stock by normalized item name and cost, not by name alone.
 def get_consolidated_stock():
     conn = get_db_connection()
-    # Group by both normalized name and cost_mad to keep batches with different costs separated.
+    
+    # 🔥 THE FIX: Ab stock 'Mix' nahi hoga, balkay apni File/Container ke hisaab se alag aayega
+    # Jo stock khatam (quantity <= 0) ho chuka hai, wo khud ba khud 'Archive' ho jayega (WHERE s.quantity > 0)
     query = """
-        SELECT TRIM(UPPER(name)) as name, 
-               SUM(quantity) as quantity, 
-               AVG(price_usd) as price_usd, 
-               cost_mad 
-        FROM stock 
-        GROUP BY TRIM(UPPER(name)), cost_mad
+        SELECT 
+            COALESCE(f.batch_number, 'MANUAL/OLD STOCK') as file_name,
+            f.upload_date,
+            TRIM(UPPER(s.name)) as name, 
+            SUM(s.quantity) as quantity, 
+            AVG(s.price_usd) as price_usd, 
+            s.cost_mad 
+        FROM stock s
+        LEFT JOIN factory_invoices f ON s.batch_id = f.id
+        WHERE s.quantity > 0
+        GROUP BY f.batch_number, TRIM(UPPER(s.name)), s.cost_mad
+        ORDER BY f.upload_date ASC
     """
     stock = conn.execute(query).fetchall()
     conn.close()
@@ -378,35 +400,51 @@ def get_total_qty_by_name_and_cost(name, cost_mad):
     conn.close()
     return result[0] if result[0] else 0
 
-# FIFO sale recorder scoped to a specific name+cost batch sequence.
-def record_sale_fifo(name, cost_mad, total_qty_to_sell, t_id):
+def record_sale_fifo(name, cost_mad, total_qty_to_sell, t_id, external_conn=None):
     conn = None
     try:
-        conn = get_db_connection()
-        batches = conn.execute('SELECT * FROM stock WHERE TRIM(UPPER(name)) = ? AND cost_mad = ? ORDER BY id ASC', 
-                              (name.strip().upper(), cost_mad)).fetchall()
+        if external_conn:
+            conn = external_conn
+        else:
+            conn = get_db_connection()
+            
+        # ====================================================================
+        # 🔥 THE STRICT FIFO FIX: 'AND cost_mad = ?' permanently hata diya!
+        # Ab yeh sirf NAAM dekhega aur hamesha sabse purani batch (ASC) se uthayega
+        # ====================================================================
+        batches = conn.execute('''
+            SELECT * FROM stock 
+            WHERE TRIM(UPPER(name)) = ? AND quantity > 0
+            ORDER BY COALESCE(batch_id, 0) ASC, id ASC
+        ''', (name.strip().upper(),)).fetchall()
+        
         remaining = total_qty_to_sell
         
         for batch in batches:
             if remaining <= 0: break
             take = min(batch['quantity'], remaining)
             
+            # Sale record karna (yeh historical exact container cost use karega)
             conn.execute('''INSERT INTO sales (transaction_id, item_id, item_name, quantity_sold, cost_mad, price_usd, sale_date) 
                             VALUES (?, ?, ?, ?, ?, ?, datetime('now'))''', 
                          (t_id, batch['id'], batch['name'], take, batch['cost_mad'], batch['price_usd']))
             
+            # Database se real container ka stock minus karna
             conn.execute('UPDATE stock SET quantity = quantity - ? WHERE id = ?', (take, batch['id']))
             remaining -= take
             
+        # Jo items bilkul 0 ho gaye unko saaf kar dena
         conn.execute('DELETE FROM stock WHERE quantity <= 0')
-        conn.commit()
+        
+        if not external_conn:
+            conn.commit()
+            
         return True
     except Exception as e:
         print(f"Error in record_sale_fifo: {e}")
         return False
     finally:
-        # 🔥 The Ultimate Lock Breaker
-        if conn:
+        if not external_conn and conn:
             conn.close()
 def get_recent_sales():
     """Return latest 10 dashboard sales using grouped rows for split-sale readability."""
@@ -530,3 +568,23 @@ def log_ai_activity(file_name, clarity_score, processing_time, status):
         print(f"📊 LOGGED: {file_name} activity saved to ai_logs.")
     except Exception as e:
         print(f"❌ LOGGING ERROR: {e}")
+
+def create_new_batch(file_name):
+    """Naya Container/File register karega aur uski ID return karega"""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    # 🔥 THE FIX: UNIQUE CONSTRAINT BYPASS (Naam ke aagay Exact Time laga dein)
+    from datetime import datetime
+    unique_name = f"{file_name} - {datetime.now().strftime('%H:%M:%S')}"
+    
+    # Nayi file ka record banayen
+    cursor.execute('''
+        INSERT INTO factory_invoices (batch_number, upload_date, status) 
+        VALUES (?, datetime('now'), 'UPLOADED')
+    ''', (unique_name,))
+    
+    batch_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return batch_id

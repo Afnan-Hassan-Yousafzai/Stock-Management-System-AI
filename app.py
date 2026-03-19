@@ -1,9 +1,8 @@
 from flask import Flask, flash, jsonify, render_template, request, redirect, url_for, session # Session is imported here because it is used across authentication and cost-capture workflows.
 import os
-from logic import calculate_confidence, split_amount_for_invoices, pick_stock_for_amount
+from logic import calculate_confidence
 import database
 from datetime import datetime
-from ai_engine import get_items_from_image
 import ai_engine
 import sqlite3
 import json
@@ -12,6 +11,7 @@ from flask_login import LoginManager, UserMixin, login_user, login_required, log
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import timedelta
 from flask import session
+import hashlib
 
 app = Flask(__name__)
 app.config['UPLOAD_FOLDER'] = 'uploads'
@@ -182,6 +182,14 @@ def dashboard():
 
     conn = database.get_db_connection()
     conn.row_factory = sqlite3.Row
+    
+    # 🔥 THE FIX: Get latest Exchange Rate from Database
+    try:
+        rate_row = conn.execute("SELECT value FROM settings WHERE key = 'exchange_rate'").fetchone()
+        current_exchange_rate = float(rate_row['value']) if rate_row else 10.50
+    except:
+        current_exchange_rate = 10.50 # Fallback agar table mein masla ho
+
     ai_history = conn.execute("SELECT * FROM ai_logs ORDER BY upload_date DESC LIMIT 5").fetchall()
     # Include grand_total per invoice group so split invoices can display complete sale totals.
     base_query = """
@@ -258,18 +266,19 @@ def dashboard():
                            selected_year=selected_year,
                            current_year=current_year,
                            current_month=current_month,
-                           total_revenue=total_revenue)
+                           total_revenue=total_revenue,
+                           exchange_rate=current_exchange_rate) # 🔥 NAYA VARIABLE TEMPLATE KO BHEJ DIYA
 
 
-@app.route('/view_combined_invoice/<invoice_no>')
+@app.route('/view_combined_invoice/<path:invoice_no>')
 @login_required
 def view_combined_invoice(invoice_no):
-    """Merge all split-part invoices that share the same Bank Operation ID into a single consolidated view."""
+    """Merge all split-part invoices into a single consolidated view (Both Bank & Manual Sales)."""
     try:
         conn = database.get_db_connection()
         conn.row_factory = sqlite3.Row
         
-        # 1) Pehle is invoice ki basic details aur bank link nikalain
+        # 1) Pehle is invoice ki basic details nikalain
         current_inv = conn.execute("""
             SELECT bank_operation_id, total_parts, client_name, created_date 
             FROM invoices WHERE invoice_number = ?
@@ -279,45 +288,47 @@ def view_combined_invoice(invoice_no):
             conn.close()
             return f"Error: Invoice {invoice_no} not found.", 404
 
-        # 🔥 FIX 1: Agar bank_operation_id missing hai (Manual Sale), toh combine nahi ho sakta
         bank_op_id = current_inv['bank_operation_id']
-        
-        if not bank_op_id:
-            # Standalone invoice hai, seedha normal view par bhej do
-            conn.close()
-            return redirect(url_for('view_invoice', inv_no=invoice_no))
 
-        # 2) Is Bank ID se juri saari invoices (parts) uthao
-        all_parts = conn.execute("""
-            SELECT invoice_number, total_ttc FROM invoices 
-            WHERE bank_operation_id = ? ORDER BY part_no ASC
-        """, (bank_op_id,)).fetchall()
-        
-        # 🔥 FIX 2: Safety Check taake dashboard crash na ho
-        if not all_parts:
-            conn.close()
-            return "Error: No parts found for this transaction link.", 404
+        # ======================================================================
+        # 🔥 THE FIX: Handle Both "Bank Matched" AND "Manual Sales"
+        # ======================================================================
+        if bank_op_id and str(bank_op_id).strip() != '' and str(bank_op_id) != 'None':
+            # 🔵 SCENARIO A: Bank Matched Sale (Bank ID se saare parts uthao)
+            query = """
+                SELECT s.item_name, s.quantity_sold, s.cost_mad 
+                FROM sales s
+                JOIN invoices i ON s.transaction_id = i.invoice_number
+                WHERE i.bank_operation_id = ? AND i.created_date = ? AND i.client_name = ?
+            """
+            valid_items_raw = conn.execute(query, (bank_op_id, current_inv['created_date'], current_inv['client_name'])).fetchall()
+        else:
+            # 🟢 SCENARIO B: Manual Sale (Date/Time aur Name se saare parts uthao)
+            query = """
+                SELECT s.item_name, s.quantity_sold, s.cost_mad 
+                FROM sales s
+                JOIN invoices i ON s.transaction_id = i.invoice_number
+                WHERE i.created_date = ? AND i.client_name = ?
+            """
+            valid_items_raw = conn.execute(query, (current_inv['created_date'], current_inv['client_name'])).fetchall()
+        # ======================================================================
 
-        # 3) In sab invoices ke saare items sales table se ikhatta karein
-        combined_items_raw = []
-        total_ttc_combined = 0
-        
-        for part in all_parts:
-            total_ttc_combined += part['total_ttc']
-            items = conn.execute("""
-                SELECT item_name, quantity_sold, cost_mad 
-                FROM sales WHERE transaction_id = ?
-            """, (part['invoice_number'],)).fetchall()
-            combined_items_raw.extend(items)
+        # Safety Check
+        if not valid_items_raw:
+            conn.close()
+            return "Error: No valid parts found for this transaction link.", 404
 
         # 4) Items ko Group karein (Naam + Price matching)
         item_map = {}
-        for row in combined_items_raw:
+        total_ht_calculated = 0.0
+        
+        for row in valid_items_raw:
             name = row['item_name']
             qty = row['quantity_sold']
             price_ttc = row['cost_mad']
             price_ht = price_ttc / 1.20
             
+            # Unique key to group same items with same price
             key = f"{name}_{price_ttc:.2f}"
             
             if key in item_map:
@@ -330,6 +341,9 @@ def view_combined_invoice(invoice_no):
                     'price_ht': price_ht,
                     'total_ht': (qty * price_ht)
                 }
+            
+            # Total HT calculation based on valid items
+            total_ht_calculated += (qty * price_ht)
 
         # Template ke liye list taiyar karein
         formatted_items = []
@@ -341,15 +355,15 @@ def view_combined_invoice(invoice_no):
                 'total_mad': data['total_ht']
             })
 
-        # Final Financials (HT aur TVA recalculate karein)
-        ht_combined = total_ttc_combined / 1.20
-        tva_combined = total_ttc_combined - ht_combined
+        # Final Financials (HT aur TVA recalculate karein based on combined TTC)
+        total_ttc_combined = total_ht_calculated * 1.20
+        tva_combined = total_ttc_combined - total_ht_calculated
 
         batch = {
             'ref_number': f"COMBINED-{invoice_no}",
             'client_name': current_inv['client_name'],
             'items': formatted_items,
-            'total_ht': round(ht_combined, 2),
+            'total_ht': round(total_ht_calculated, 2),
             'tva': round(tva_combined, 2),
             'total_ttc': round(total_ttc_combined, 2),
             'date': current_inv['created_date'],
@@ -363,7 +377,7 @@ def view_combined_invoice(invoice_no):
         print(f"COMBINE ERROR: {e}")
         return f"Error combining invoices: {e}", 500
     
-@app.route('/delete_invoice/<inv_no>', methods=['POST'])
+@app.route('/delete_invoice/<path:inv_no>', methods=['POST'])
 @login_required
 def delete_invoice(inv_no):
     try:
@@ -405,14 +419,28 @@ def verify_bank_op():
         # Bulk saving to database
         try:
             conn = database.get_db_connection()
+            
+            # 🔥 GET TRACKING NUMBER: Client ki requirement (Start at 1457)
+            trx_row = conn.execute("SELECT value FROM settings WHERE key = 'last_trx_id'").fetchone()
+            current_trx_id = int(trx_row['value']) if trx_row else 1456 # Pehli dafa chalne par 1456 se shuru hoga
+
             for op in transactions:
+                # Number ko +1 karo har entry ke liye
+                current_trx_id += 1
+                internal_id = f"TRX-{current_trx_id}"
+                
                 # Ensure description is cleaned and capitalized
                 clean_desc = str(op.get('description', 'UNKNOWN')).upper()
+                original_desc = str(op.get('original_description', clean_desc)) # Original text
                 
                 conn.execute('''
-                    INSERT INTO bank_operations (operation_date, amount, description, type, status) 
-                    VALUES (?, ?, ?, ?, 'UNMATCHED')
-                ''', (op['date'], op['amount'], clean_desc, op['type']))
+                    INSERT INTO bank_operations (operation_date, amount, description, original_description, internal_id, type, status) 
+                    VALUES (?, ?, ?, ?, ?, ?, 'UNMATCHED')
+                ''', (op['date'], op['amount'], clean_desc, original_desc, internal_id, op['type']))
+            
+            # Aakhri Tracking Number database mein save kar lo taake agli statement par yahin se aagay barhay
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_trx_id', ?)", (str(current_trx_id),))
+            
             conn.commit()
             conn.close()
 
@@ -427,33 +455,34 @@ def verify_bank_op():
 @app.route('/process_bank_statement', methods=['POST'])
 @login_required
 def process_bank_statement():
-    conn = None # Initialize variable for safety
+    conn = None 
     try:
         amt = float(request.form.get('amount', 0))
-        date = request.form.get('date')
-        desc = request.form.get('description', 'BANK ENTRY').upper()
-        
-        # 🔥 THE NEW FEATURE: User ne UI se jo Check select kiya uski ID
+        date = request.form.get('date') or datetime.now().strftime("%Y-%m-%d")
+        desc = request.form.get('description', 'BANK ENTRY').strip().upper() or 'BANK ENTRY'
         check_id = request.form.get('check_id') 
 
         # ==========================================
-        # STEP 1: FIND MATCHING SCANNED CHECK
+        # STEP 1: FIND MATCHING BANK OP & SCANNED CHECK
         # ==========================================
         conn = database.get_db_connection()
         conn.row_factory = sqlite3.Row
         
-        matched_check_info = None
+        bank_op = conn.execute(
+            "SELECT * FROM bank_operations WHERE amount = ? AND description = ? AND status = 'UNMATCHED' LIMIT 1", 
+            (amt, desc)
+        ).fetchone()
         
+        bank_op_id = bank_op['id'] if bank_op else None
+        internal_id = bank_op['internal_id'] if bank_op else "TRX-NEW"
+
+        matched_check_info = None
         if check_id:
-            # 🟢 SCENARIO A: User ne exact check select kar liya (100% Accuracy)
             chk = conn.execute("SELECT * FROM scanned_checks WHERE id = ?", (check_id,)).fetchone()
-            if chk:
-                matched_check_info = dict(chk)
+            if chk: matched_check_info = dict(chk)
         else:
-            # 🔵 SCENARIO B: Fallback / Old Logic (Agar Direct Virement hai ya ID nahi aayi)
             check_query = "SELECT * FROM scanned_checks WHERE status = 'PENDING' AND amount = ?"
             matching_checks = conn.execute(check_query, (amt,)).fetchall()
-            
             if len(matching_checks) == 1:
                 matched_check_info = dict(matching_checks[0])
             elif len(matching_checks) > 1:
@@ -462,154 +491,233 @@ def process_bank_statement():
                         matched_check_info = dict(c)
                         break
         
-        # Fauran connection band karein taake lock na ho
-        conn.close()
-        conn = None
+        # ==========================================
+        # STEP 2: THE "BULLDOZER" STOCK LIQUIDATION
+        # ==========================================
+        stock_rows = conn.execute("""
+            SELECT id as stock_id, TRIM(UPPER(name)) as name, quantity, price_usd, cost_mad, batch_id
+            FROM stock WHERE quantity > 0.001
+            ORDER BY COALESCE(batch_id, 0) ASC, id ASC
+        """).fetchall()
+        
+        available_stock = [dict(row) for row in stock_rows]
+        total_real_stock_value = sum(float(s['quantity'] or 0) * float(s['cost_mad'] or 0) for s in available_stock)
+        
+        if amt > total_real_stock_value:
+            if abs(amt - total_real_stock_value) < 10.0:
+                amt = total_real_stock_value
+            else:
+                flash(f"🚨 BLOCKED: Godown has insufficient stock! You need {amt} DH but only have {round(total_real_stock_value, 2)} DH.", "danger")
+                return redirect(url_for('reconciliation'))
+
+        picked_all = []
+        remaining_to_fulfill = amt
+
+        for s in available_stock:
+            if remaining_to_fulfill <= 0.01: break
+            item_val = float(s['cost_mad'] or 0.0)
+            if item_val <= 0: continue
+            
+            max_value = float(s['quantity'] or 0.0) * item_val
+            take_qty = float(s['quantity'] or 0.0) if max_value <= remaining_to_fulfill else remaining_to_fulfill / item_val
+            
+            picked_all.append({
+                'stock_id': s['stock_id'], 
+                'name': s['name'] or 'UNKNOWN ITEM', 
+                'qty': take_qty, 
+                'price_ttc': item_val, 
+                'price_usd': float(s['price_usd'] or 0.0)
+            })
+            remaining_to_fulfill -= (take_qty * item_val)
+            
+        if remaining_to_fulfill > 0.5:
+            flash(f"🚨 BLOCKED: Stock ran out midway. Short by {round(remaining_to_fulfill, 2)} DH.", "danger")
+            return redirect(url_for('reconciliation'))
 
         # ==========================================
-        # STEP 2: STOCK LIQUIDATION & SPLITTING
+        # STEP 3: PERFECT SPLITTING & HTML "ALIAS BOMB"
         # ==========================================
-        available_stock = database.get_consolidated_stock() 
-        chunks = split_amount_for_invoices(amt)
+        op_splits = []
+        current_chunk_items = []
+        current_chunk_total = 0.0
+        CHUNK_LIMIT = 19500.0
+
+        def append_split(chunk_total, items):
+            # 🔥 Send EVERY possible total name the HTML might ask for
+            op_splits.append({
+                'amount': float(chunk_total), 
+                'final_ttc': float(chunk_total),
+                'total_ttc': float(chunk_total),
+                'total': float(chunk_total),
+                'total_mad': float(chunk_total),
+                'total_ht': float(chunk_total / 1.20),
+                'tva': float(chunk_total - (chunk_total / 1.20)),
+                'items': items
+            })
+
+        def create_item(p, qty_val, total_val):
+            # 🔥 Send EVERY possible item field the HTML might ask for
+            return {
+                'stock_id': p['stock_id'], 
+                'name': p['name'], 
+                'item_name': p['name'],
+                'description': p['name'],
+                'qty': float(qty_val), 
+                'quantity': float(qty_val),
+                'quantity_sold': float(qty_val),
+                'price_ttc': float(p['price_ttc']), 
+                'price': float(p['price_ttc']),
+                'cost_mad': float(p['price_ttc']),  
+                'price_mad': float(p['price_ttc']),
+                'price_ht': float(p['price_ttc'] / 1.20),
+                'total': float(total_val),
+                'total_ttc': float(total_val),
+                'total_mad': float(total_val),
+                'total_ht': float(total_val / 1.20),
+                'tva': float(total_val - (total_val / 1.20)),
+                'price_usd': float(p['price_usd'])
+            }
+
+        for p in picked_all:
+            item_qty_left = p['qty']
+            while item_qty_left > 0.0001:
+                space_in_chunk = CHUNK_LIMIT - current_chunk_total
+                if space_in_chunk <= 0.01:
+                    append_split(current_chunk_total, current_chunk_items)
+                    current_chunk_items = []
+                    current_chunk_total = 0.0
+                    space_in_chunk = CHUNK_LIMIT
+                
+                value_of_left = item_qty_left * p['price_ttc']
+                if value_of_left <= space_in_chunk:
+                    current_chunk_items.append(create_item(p, item_qty_left, value_of_left))
+                    current_chunk_total += value_of_left
+                    item_qty_left = 0
+                else:
+                    qty_to_fit = space_in_chunk / p['price_ttc']
+                    val_to_fit = qty_to_fit * p['price_ttc']
+                    current_chunk_items.append(create_item(p, qty_to_fit, val_to_fit))
+                    current_chunk_total += space_in_chunk
+                    item_qty_left -= qty_to_fit
         
+        if current_chunk_items:
+            append_split(current_chunk_total, current_chunk_items)
+
         operation_details = {
-            'original_op': {'amount': amt, 'date': date, 'description': desc}, 
-            'splits': [],
+            'original_op': {
+                'amount': float(amt), 'date': date, 'description': desc,
+                'bank_op_id': bank_op_id, 'internal_id': internal_id 
+            }, 
+            'splits': op_splits,
             'matched_check': matched_check_info 
         }
 
-        for chunk_amt in chunks:
-            items, final_ttc = pick_stock_for_amount(chunk_amt, available_stock)
-            
-            # 🔥 THE BLOCKER RULE: Agar stock khatam hai toh foran rok do!
-            if not items:
-                flash(f"Error: Insufficient stock to generate an invoice for {chunk_amt} DH! Please add stock first.", "danger")
-                return redirect(url_for('reconciliation'))
-                
-            operation_details['splits'].append({
-                'amount': chunk_amt, 
-                'items': items, 
-                'final_ttc': final_ttc
-            })
+        conn.close()
+        conn = None
 
-        # ==========================================
-        # STEP 3: RENDER PREVIEW PAGE
-        # ==========================================
         return render_template('review_bank.html', actions=[operation_details])
         
     except Exception as e:
         flash(f"Calculation Error: {e}", "danger")
         return redirect(url_for('reconciliation'))
     finally:
-        # 🔥 The Ultimate Safety Net: Agar code crash hua toh bhi lock nahi hoga
-        if conn:
-            conn.close()
+        if conn: conn.close()
 # Finalization route: create invoices/sales from reviewed split data and show success output.
 import json
 
 @app.route('/finalize_bank_invoices', methods=['POST'])
 @login_required
 def finalize_bank_invoices():
+    # 🔥 SINGLE CONNECTION
+    conn = database.get_db_connection() 
+    conn.row_factory = sqlite3.Row
+    
     try:
         ops_json = request.form.getlist('op_data[]')
+        if not ops_json:
+            return redirect(url_for('reconciliation'))
+
         generated_ids = [] 
-        
-        now = datetime.now()
-        month_str = now.strftime("%Y-%m")
+        try:
+            conn.execute("ALTER TABLE invoices ADD COLUMN internal_id TEXT")
+            conn.execute("ALTER TABLE scanned_checks ADD COLUMN internal_id TEXT")
+        except: pass 
 
-        conn_seq = database.get_db_connection()
-        conn_seq.row_factory = sqlite3.Row
-        last_inv = conn_seq.execute("""
-            SELECT invoice_number FROM invoices 
-            WHERE invoice_number LIKE ? 
-            ORDER BY invoice_number DESC LIMIT 1
-        """, (f"FAC-{month_str}-%",)).fetchone()
-        conn_seq.close()
+        invoice_counters = {}
+        parsed_ops = [json.loads(s) for s in ops_json]
 
-        base_count = int(last_inv['invoice_number'].split('-')[-1]) if last_inv else 0
-        
-        for op_str in ops_json:
-            op = json.loads(op_str)
+        # 4. MAIN PROCESSING LOOP
+        for op in parsed_ops:
             orig = op['original_op'] 
-
-            # ==========================================
-            # 🔥 THE STRICT GUARDRAIL (FIXED SQLITE3.ROW ERROR)
-            # ==========================================
-            available_stock = database.get_consolidated_stock()
-            for split in op['splits']:
-                for item in split['items']:
-                    
-                    # 🔥 FIX: sqlite3.Row ko safely read karne ka tareeqa
-                    found_qty = 0
-                    for row in available_stock:
-                        s = dict(row) # Row ko pehle dictionary banayen
-                        s_name = s.get('name', s.get('item_name'))
-                        
-                        if s_name == item['name'] and s['cost_mad'] == item['price_ttc']:
-                            found_qty += s['quantity']
-                    
-                    if found_qty < item['qty']:
-                        # AGAR STOCK KAM HAI TOH FORAN CANCEL KAR DO!
-                        error_msg = f"""
-                        <div style='padding: 50px; text-align: center; font-family: sans-serif;'>
-                            <h2 style='color: #dc2626;'>❌ CRITICAL ERROR</h2>
-                            <p style='font-size: 18px;'>Stock unexpectedly unavailable for <b>{item['name']}</b>.</p>
-                            <p>Required: <b>{item['qty']}</b>, Found in Godown: <b>{found_qty}</b>.</p>
-                            <p style='color: #64748b;'>Process aborted safely. No invoices were generated and Check is NOT matched.</p>
-                            <a href='/reconciliation' style='display: inline-block; margin-top: 20px; padding: 10px 20px; background: #0f172a; color: white; text-decoration: none; border-radius: 8px;'>Go Back</a>
-                        </div>
-                        """
-                        return error_msg
-            # ==========================================
             
-            # STEP 1: Bank Operation ID
-            conn1 = database.get_db_connection()
-            bank_op = conn1.execute("SELECT id FROM bank_operations WHERE amount = ? AND operation_date = ? AND status = 'UNMATCHED' LIMIT 1", 
-                                 (orig['amount'], orig['date'])).fetchone()
-            bank_op_id = bank_op['id'] if bank_op else None
-            conn1.close()
+            # --- Tracking ID Lookup ---
+            bank_op_row = conn.execute("""
+                SELECT * FROM bank_operations 
+                WHERE amount = ? AND operation_date = ? AND status = 'UNMATCHED' 
+                LIMIT 1
+            """, (orig['amount'], orig['date'])).fetchone()
+            
+            if bank_op_row:
+                bank_dict = dict(bank_op_row)
+                master_internal_id = bank_dict.get('internal_id', 'TRX-NEW')
+                bank_op_id = bank_dict['id']
+            else:
+                master_internal_id = orig.get('internal_id', 'TRX-MANUAL')
+                bank_op_id = orig.get('bank_op_id')
 
-            # STEP 2: Invoices Banao aur Stock Minus Karo
+            # --- Generate Invoices ---
             for index, split in enumerate(op['splits']):
+                op_date_str = orig['date']
+                year_month = op_date_str[:7].replace('-', '/')
+                prefix = f"FA {year_month}"
                 
-                base_count += 1 
-                inv_no = f"FAC-{month_str}-{str(base_count).zfill(3)}"
+                if prefix not in invoice_counters:
+                    last_inv = conn.execute("SELECT invoice_number FROM invoices WHERE invoice_number LIKE ? ORDER BY invoice_number DESC LIMIT 1", (f"{prefix}-%",)).fetchone()
+                    invoice_counters[prefix] = int(last_inv['invoice_number'].split('-')[-1]) if last_inv else 0
+                    
+                invoice_counters[prefix] += 1
+                inv_no = f"{prefix}-{str(invoice_counters[prefix]).zfill(3)}"
                 
-                conn2 = database.get_db_connection()
-                conn2.execute("""
+                conn.execute("""
                     INSERT INTO invoices (invoice_number, client_name, total_ttc, created_date, status, 
-                                        bank_operation_id, part_no, total_parts) 
-                    VALUES (?, ?, ?, ?, 'PAID', ?, ?, ?)
-                """, (inv_no, orig['description'], split['final_ttc'], orig['date'], bank_op_id, index+1, len(op['splits'])))
-                conn2.commit()
-                conn2.close()
+                                        bank_operation_id, part_no, total_parts, internal_id) 
+                    VALUES (?, ?, ?, ?, 'PAID', ?, ?, ?, ?)
+                """, (inv_no, orig['description'], split['final_ttc'], orig['date'], bank_op_id, index+1, len(op['splits']), master_internal_id))
                 
-                # Stock Minus
+                # 🔥 DIRECT DATABASE DEDUCTION (Bulldozer Match by Exact Stock ID)
                 for item in split['items']:
-                    database.record_sale_fifo(item['name'], item['price_ttc'], item['qty'], inv_no)
+                    if 'stock_id' in item:
+                        conn.execute('''INSERT INTO sales (transaction_id, item_id, item_name, quantity_sold, cost_mad, price_usd, sale_date) 
+                                        VALUES (?, ?, ?, ?, ?, ?, datetime('now'))''', 
+                                     (inv_no, item['stock_id'], item['name'], item['qty'], item['price_ttc'], item.get('price_usd', 0)))
+                        conn.execute('UPDATE stock SET quantity = quantity - ? WHERE id = ?', (item['qty'], item['stock_id']))
+                    else:
+                        # Fallback just in case
+                        database.record_sale_fifo(item['name'], item['price_ttc'], item['qty'], inv_no, conn)
                 
                 generated_ids.append(inv_no)
             
-            # STEP 3: Bank Operation ko MATCHED mark karo
+            # --- Status Updates ---
             if bank_op_id:
-                conn3 = database.get_db_connection()
-                conn3.execute("UPDATE bank_operations SET status = 'MATCHED' WHERE id = ?", (bank_op_id,))
-                conn3.commit()
-                conn3.close()
+                conn.execute("UPDATE bank_operations SET status = 'MATCHED' WHERE id = ?", (bank_op_id,))
             
-            # STEP 4: Scanned Check ko MATCHED mark karo (Agar exist karta hai)
             if 'matched_check' in op and op['matched_check']:
                 chk_id = op['matched_check']['id']
-                conn4 = database.get_db_connection()
-                conn4.execute("UPDATE scanned_checks SET status = 'MATCHED' WHERE id = ?", (chk_id,))
-                conn4.commit()
-                conn4.close()
+                conn.execute("UPDATE scanned_checks SET status = 'MATCHED', internal_id = ? WHERE id = ?", (master_internal_id, chk_id))
 
+        # 🔥 Floating Point Cleanup (Final Sweep)
+        conn.execute("DELETE FROM stock WHERE quantity <= 0.001")
+        
+        conn.commit() 
         return render_template('sale_success.html', invoices=generated_ids)
         
     except Exception as e:
+        if conn: conn.rollback()
         print(f"Finalize Error: {e}")
-        return f"Error Generating Invoice: {e}"
+        flash(f"Error processing invoices: {str(e)}", "danger")
+        return redirect(url_for('reconciliation'))
+    finally:
+        if conn: conn.close()
 
 @app.route('/new_sale')
 @login_required
@@ -631,6 +739,19 @@ def process_sale():
         
         item_name, cost_mad = item_data.split('|')
         cost_mad = float(cost_mad)
+        
+        # ==============================================================
+        # 🔥 THE ULTIMATE FIX: STRICT STOCK BLOCKER
+        # Invoice bananay se pehle godown check karo!
+        # ==============================================================
+        available_qty = database.get_total_qty_by_name_and_cost(item_name, cost_mad)
+        
+        if qty_to_sell > available_qty:
+            # Agar demand zyada hai aur stock kam, toh foran process rok do!
+            flash(f"🚨 SALE BLOCKED: {item_name} ka stock kam hai! (Godown mein: {available_qty}, Aapki Demand: {qty_to_sell}). Pehle stock add karein.", "danger")
+            return redirect(request.referrer or url_for('new_sale'))
+        # ==============================================================
+        
         total_ttc = qty_to_sell * cost_mad
         
         # Dynamic split logic: keep each invoice under threshold while preserving total amount.
@@ -659,19 +780,21 @@ def process_sale():
 
         # Find latest monthly sequence to generate next invoice identifiers.
         now = datetime.now()
-        month_str = now.strftime("%Y-%m")
+        month_str = now.strftime("%Y/%m") # 🔥 NAYA FORMAT: 2026/03
+        prefix = f"FA {month_str}"
+        
         last_inv = conn.execute("""
             SELECT invoice_number FROM invoices 
             WHERE invoice_number LIKE ? 
             ORDER BY invoice_number DESC LIMIT 1
-        """, (f"FAC-{month_str}-%",)).fetchone()
+        """, (f"{prefix}-%",)).fetchone()
 
         base_count = int(last_inv['invoice_number'].split('-')[-1]) if last_inv else 0
 
         # Create one invoice row per calculated part amount.
         for index, amt in enumerate(invoice_parts):
             part_no = index + 1 
-            inv_no = f"FAC-{month_str}-{str(base_count + part_no).zfill(3)}"
+            inv_no = f"{prefix}-{str(base_count + part_no).zfill(3)}" # 🔥 FA 2026/03-001
             
             conn.execute("""
                 INSERT INTO invoices (invoice_number, client_name, total_ttc, created_date, status, part_no, total_parts) 
@@ -683,14 +806,15 @@ def process_sale():
         conn.commit()
         conn.close()
 
-        # Record stock movement and link it to the first generated invoice as transaction anchor.
+        # Record stock movement
         database.record_sale_fifo(item_name, cost_mad, qty_to_sell, generated_ids[0])
         
         return render_template('sale_success.html', invoices=generated_ids)
 
     except Exception as e:
         print(f"CRITICAL ERROR: {e}")
-        return f"Error: {str(e)}"
+        flash(f"Error processing sale: {str(e)}", "danger")
+        return redirect(request.referrer or url_for('new_sale'))
 @app.route('/upload_page')
 @login_required
 def index():
@@ -700,53 +824,63 @@ def index():
 @login_required
 def calculate():
     try:
-        # 1. Inputs uthayen
-        f_val = float(request.form.get('freight_a', 0)) # Value (4000)
-        f_curr = request.form.get('freight_currency', 'USD') # USD ya MAD
-        
+        # 1. Inputs uthayen (Strictly from Gov Doc / User Form)
+        f_val = float(request.form.get('freight_a', 0))
+        f_curr = request.form.get('freight_currency', 'USD')
         b_mad = float(request.form.get('logistics_b', 0))
         c_mad = float(request.form.get('douane_c', 0))
         ex_rate = float(request.form.get('exchange_rate', 10.5))
 
-        # 2. 🔥 CURRENCY CHECK: Agar USD hai toh convert karo, warna wese hi rehne do
+        # 2. Freight Currency Check
         if f_curr == 'USD':
             freight_mad = f_val * ex_rate
-            print(f"💱 Converting Freight: ${f_val} -> {freight_mad} MAD")
         else:
             freight_mad = f_val
-            print(f"✅ Freight already in MAD: {freight_mad}")
 
-        total_extra_mad = freight_mad + b_mad + c_mad
+        # Total ABC (Activity Based Costing) in MAD
+        total_abc_mad = freight_mad + b_mad + c_mad
         
-        # 3. Baqi calculations (Lockstep loop)
+        # 3. 🔥 THE TRUE COST ACCOUNTING FIX 🔥
         original_names = request.form.getlist('original_names[]')
         confirmed_names = request.form.getlist('item_names[]')
         qtys = [float(q) for q in request.form.getlist('item_qtys[]')]
         prices_usd = [float(p) for p in request.form.getlist('item_prices[]')]
         
-        total_fob_usd = sum(q * p for q, p in zip(qtys, prices_usd))
+        # Step A: Strictly Pure Sum of Articles (Manufacturer ka freight/total ignore)
+        total_pure_articles_usd = sum(q * p for q, p in zip(qtys, prices_usd))
         
         results = []
         for orig, n, q, p_usd in zip(original_names, confirmed_names, qtys, prices_usd):
-            # Base Cost (Item price * Rate + 5% Margin)
-            base_cost_mad = (p_usd * ex_rate) * 1.05 
+            if q <= 0: continue
             
-            # Weight allocation
-            weight = (q * p_usd) / total_fob_usd if total_fob_usd > 0 else 0
+            # Step B: True Base Cost in MAD (Strictly on Gov Doc Rate)
+            base_cost_mad = p_usd * ex_rate
             
-            # Extra costs allocation
-            extra_share = (weight * total_extra_mad) / q if q > 0 else 0
+            # Step C: Proportional ABC Distribution based on Item's Pure Weight
+            item_total_usd = q * p_usd
+            weight_percentage = item_total_usd / total_pure_articles_usd if total_pure_articles_usd > 0 else 0
             
-            final_cost = round(base_cost_mad + extra_share, 2)
+            total_abc_for_this_item = weight_percentage * total_abc_mad
+            unit_abc_share = total_abc_for_this_item / q
+            
+            # Step D: Final Unit Cost + 5% Profit Margin
+            final_unit_cost = base_cost_mad + unit_abc_share
+            final_unit_cost_with_margin = round(final_unit_cost * 1.05, 2)
             
             results.append({
-                'name': n,
+                'name': n.strip().upper(),
                 'quantity': q,
                 'price_usd': p_usd,
-                'cost_mad': final_cost
+                'cost_mad': final_unit_cost_with_margin
             })
         
-        database.save_stock_batch(results)
+        # Database mein naya Container (Batch) banayen
+        uploaded_file_name = session.get('last_uploaded_file', f"FILE-{datetime.now().strftime('%d-%m-%Y')}")
+        batch_id = database.create_new_batch(uploaded_file_name)
+        
+        database.save_stock_batch(results, batch_id)
+        
+        session.pop('last_uploaded_file', None) 
         return redirect(url_for('dashboard'))
             
     except Exception as e:
@@ -761,10 +895,49 @@ def upload_file():
     file = request.files['file']
     if file.filename == '': return redirect(url_for('index'))
 
+    # =========================================================
+    # 🔥 THE ULTIMATE FIX: DATA-LEVEL DUPLICATE CHECK (HASHING)
+    # =========================================================
+    if doc_type == 'factory':
+        # 1. File ka data parh kar uska Digital Fingerprint (Hash) banayen
+        file_content = file.read()
+        file_hash = hashlib.md5(file_content).hexdigest()
+        
+        # ⚠️ BOHOT ZAROORI: File parhne ke baad pointer wapas start par layen
+        # Warna AI Engine ko aagay khali file milegi aur error aayega!
+        file.seek(0) 
+
+        conn = database.get_db_connection()
+        
+        # Database mein table banayen (Agar pehle se nahi bani hui)
+        conn.execute("CREATE TABLE IF NOT EXISTS document_hashes (hash TEXT PRIMARY KEY, filename TEXT, upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        
+        # Check karein ke kya yeh data (Hash) pehle se system mein hai?
+        existing_doc = conn.execute("SELECT filename FROM document_hashes WHERE hash = ?", (file_hash,)).fetchone()
+        
+        if existing_doc:
+            conn.close()
+            # Agar data same hai, toh RED color mein warning dein
+            flash("This is already in the system, you are uploading a duplicate.", "danger")
+            return redirect(url_for('index'))
+            
+        # Agar nayi file hai toh uske Hash ko Database mein save kar lein
+        conn.execute("INSERT INTO document_hashes (hash, filename) VALUES (?, ?)", (file_hash, file.filename))
+        conn.commit()
+        conn.close()
+    # =========================================================
+
+    # Agar duplicate nahi hai toh normally folder mein save karein
+    # Agar duplicate nahi hai toh normally folder mein save karein
     file_path = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
     file.save(file_path)
+    
+    #  THE FIX: File ka naam session mein save kar lo taake Calculate wale function ko mil jaye
+    session['last_uploaded_file'] = file.filename
 
-    # Flow 1: Factory invoice OCR/extraction and editable review payload.
+  # Flow 1: Factory invoice OCR/extraction and editable review payload.
+
+  # Flow 1: Factory invoice OCR/extraction and editable review payload.
     if doc_type == 'factory':
         # 1) Start timer to capture AI processing duration.
         import time
@@ -772,6 +945,13 @@ def upload_file():
         
         # 2) Extract structured items from uploaded document using AI engine.
         ai_result, accuracy = ai_engine.get_items_from_image(file_path)
+        
+        # Safety check if AI API times out or fails
+        if ai_result is None:
+            proc_time = round(time.time() - start_time, 2)
+            database.log_ai_activity(file.filename, 0.0, proc_time, "FAILED - TIMEOUT")
+            flash("AI Engine is currently overloaded or timed out. Please try again.", "danger")
+            return redirect(url_for('index')) # Redirect back to upload page
         
         # 3) Stop timer and compute end-to-end processing time.
         proc_time = round(time.time() - start_time, 2)
@@ -792,35 +972,74 @@ def upload_file():
             
         all_products = database.get_all_product_names()
         
-        return render_template('edit_data.html', 
-                       items=processed_items, 
-                       all_products=all_products,
-                       freight=ai_result.get('freight', 0.0), 
-                       # --- Naye Fields Jo Humne AI Engine mein add kiye ---
-                       tva=ai_result.get('tva', 0.0), 
-                       other_taxes=ai_result.get('other_taxes', 0.0),
-                       total_ttc_ai=ai_result.get('total_ttc_ai', 0.0),
-                       # --------------------------------------------------
-                       accuracy=accuracy,
-                       bank_val=0  
-                       )
+        # =================================================================
+        # 🔥 THE NEW FIX: DATABASE SE PURANI COSTS (ABC) & RATE UTHAO
+        # =================================================================
+        conn = database.get_db_connection()
+        
+        # 1. Latest Exchange Rate
+        rate_row = conn.execute("SELECT value FROM settings WHERE key = 'exchange_rate'").fetchone()
+        current_exchange_rate = float(rate_row['value']) if rate_row else 10.50
 
+        # 2. Function to get the latest saved cost by category
+        def get_latest_cost(cost_type):
+            row = conn.execute("SELECT amount FROM related_costs WHERE cost_type = ? ORDER BY id DESC LIMIT 1", (cost_type,)).fetchone()
+            return float(row['amount']) if row else 0.0
+
+        db_freight = get_latest_cost('freight_a')
+        db_logistics = get_latest_cost('logistics_b')
+        db_douane = get_latest_cost('douane_c')
+        
+        conn.close()
+
+        # =================================================================
+        # 🔥 THE CLIENT FIX: STRICTLY IGNORE MANUFACTURER FREIGHT
+        # Factory invoice ka freight (ai_freight) reject kar diya gaya hai!
+        # Sirf Gov Doc (DB) se aane wala Asli Freight aur Rate use hoga.
+        # =================================================================
+        final_freight = db_freight
+        
+        return render_template('edit_data.html', 
+                               items=processed_items, 
+                               all_products=all_products,
+                               freight=final_freight,          # 🔥 Auto-Fill Smart Freight
+                               logistics=db_logistics,         # 🔥 Auto-Fill Logistics
+                               douane=db_douane,               # 🔥 Auto-Fill Customs
+                               tva=ai_result.get('tva', 0.0), 
+                               other_taxes=ai_result.get('other_taxes', 0.0),
+                               total_ttc_ai=ai_result.get('total_ttc_ai', 0.0),
+                               accuracy=accuracy,
+                               bank_val=0,
+                               exchange_rate=current_exchange_rate
+                               )
+   
     # Flow 2: Costs document extraction (freight/customs/logistics).
     elif doc_type == 'costs':
-        # Extract normalized category + amount/date/payer instead of raw unstructured text.
-        category, amount, date, payer_name = ai_engine.extract_financials(file_path)
+        # 🔥 FIX: Ab 5 variables unpack honge (exchange_rate add kiya gaya hai)
+        category, amount, date, payer_name, exchange_rate = ai_engine.extract_financials(file_path)
         
         # Debug trace for quick verification in terminal.
-        print(f"DEBUG: AI identified this as {category}")
+        print(f"DEBUG: AI identified this as {category} | Exchange Rate: {exchange_rate}")
         
-        # Send inferred category to preselect dropdown in the edit form.
+        # 🔥 NEW LOGIC: Agar AI ko DUM doc se exchange rate mil gaya hai, toh DB mein save karein
+        if exchange_rate > 0:
+            try:
+                conn = database.get_db_connection()
+                # Settings table mein naya rate save/update karein
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('exchange_rate', ?)", (str(exchange_rate),))
+                conn.commit()
+                conn.close()
+                print(f"[✅ SUCCESS] Official DUM Exchange Rate ({exchange_rate}) saved to database!")
+            except Exception as e:
+                print(f"[❌ DB ERROR] Failed to save exchange rate: {e}")
+
+        # Send inferred category and data to preselect dropdown in the edit form.
         return render_template('edit_costs.html', 
                                amount=amount, 
                                category=category, 
                                date=date, 
-                               payer=payer_name)
-
-    # Flow 3: Bank/check document extraction and edit form prefill.
+                               payer=payer_name,
+                               exchange_rate=exchange_rate)  # Ye rate template mein bhi bhej diya
     # Flow 3: Bank Statements (Bulk Extraction)
     elif doc_type == 'bank':
         
@@ -842,9 +1061,17 @@ def save_landed_cost():
         amount = float(request.form.get('amount', 0))
         category = request.form.get('cost_category')
         
+        # 🔥 THE FIX: HTML Form se Exchange Rate pakro
+        ex_rate = request.form.get('exchange_rate')
+        
         session[category] = amount
         
         conn = database.get_db_connection()
+        
+        # 🔥 THE FIX: Agar user ne rate dala hai, toh usay Settings table mein UPDATE kar do
+        if ex_rate and float(ex_rate) > 0:
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('exchange_rate', ?)", (str(float(ex_rate)),))
+            
         # Save manual landed cost record with explicit column mapping for traceability.
         conn.execute('''
             INSERT INTO related_costs (cost_type, amount, transaction_id, upload_date) 
@@ -927,7 +1154,7 @@ def delete_stock(item_name):
     conn.close()
     return redirect(url_for('dashboard'))
 
-@app.route('/delete_sale/<inv_no>')
+@app.route('/delete_sale/<path:inv_no>')
 @login_required
 def delete_sale(inv_no):
     try:
@@ -938,17 +1165,6 @@ def delete_sale(inv_no):
         invoice = conn.execute("SELECT * FROM invoices WHERE invoice_number = ?", (inv_no,)).fetchone()
         
         if invoice:
-            # Fetch all related sales so stock quantities can be restored before deletion.
-            sales = conn.execute("""
-                SELECT s.* FROM sales s 
-                JOIN invoices i ON s.transaction_id = i.invoice_number
-                WHERE i.client_name = ? AND i.created_date = ?
-            """, (invoice['client_name'], invoice['created_date'])).fetchall()
-
-            # Restore stock quantities from each sold row.
-            for s in sales:
-                conn.execute("UPDATE stock SET quantity = quantity + ? WHERE name = ?", 
-                             (s['quantity_sold'], s['item_name']))
             
             # Delete sales and invoices for the whole split group (same created_date).
             conn.execute("DELETE FROM sales WHERE transaction_id IN (SELECT invoice_number FROM invoices WHERE created_date = ?)", (invoice['created_date'],))
@@ -979,9 +1195,6 @@ def clear_sales():
         # 2) Remove all invoices (including split parts).
         conn.execute("DELETE FROM invoices")
         
-        # 3) Remove bank operations to fully reset reconciliation history.
-        conn.execute("DELETE FROM bank_operations")
-        
         # Reset SQLite autoincrement sequences so numbering restarts from initial values.
         conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('sales', 'invoices', 'bank_operations')")
         
@@ -998,51 +1211,87 @@ def generate_monthly_pdf():
     month = request.args.get('month')
     year = request.args.get('year')
   
-    if not month:
-        return "Error: Mahina (Month) select nahi kiya gaya."
+    if not month or not year:
+        return "Error: Mahina (Month) ya Saal (Year) select nahi kiya gaya."
 
-    # Fetch monthly sales from database for report generation.
-    sales = database.get_sales_by_month(month, year)
-    
-    if not sales:
-        flash(f"No sales found for the month {month}-{year}.", "warning")
-        return redirect(url_for('dashboard'))
-
-    # Build template-ready rows and compute per-line totals.
-    formatted_items = []
-    total_ttc = 0
-
-    for row in sales:
-        qty = row['quantity_sold']
-        cost = row['cost_mad']
-        line_total = qty * cost
+    try:
+        conn = database.get_db_connection()
+        conn.row_factory = sqlite3.Row
         
-        # Convert each DB row into the invoice template item schema.
-        formatted_items.append({
-            'item_name': row['item_name'],
-            'quantity_sold': qty,
-            'cost_mad': cost,
-            'total_mad': line_total  # Include computed line total for report rendering.
-        })
+        formatted_month = str(month).zfill(2)
         
-        total_ttc += line_total
+        # 🔥 THE FIX: Sirf unhi sales ko uthao jinki Invoices waqai exist karti hain (JOIN logic)
+        # Is se orphan ya purani deleted sales bilkul ignore ho jayengi!
+        query = """
+            SELECT s.item_name, s.quantity_sold, s.cost_mad 
+            FROM sales s
+            JOIN invoices i ON s.transaction_id = i.invoice_number
+            WHERE strftime('%m', i.created_date) = ? 
+            AND strftime('%Y', i.created_date) = ?
+        """
+        
+        valid_items = conn.execute(query, (formatted_month, str(year))).fetchall()
+        conn.close()
 
-    # Compute final report totals (HT/TVA/TTC).
-    ht = total_ttc / 1.20
-    tva = total_ttc - ht
-    
-    batch = {
-        'ref_number': f"REP-{year}-{month}",
-        'client_name': f"Rapport Mensuel ({month}/{year})",
-        'items': formatted_items,  # Use normalized row structure expected by invoice template.
-        'total_ht': round(ht, 2),
-        'tva': round(tva, 2),
-        'total_ttc': round(total_ttc, 2),
-        'date': datetime.now().strftime("%d-%m-%Y"),
-        'is_report': True 
-    }
+        if not valid_items:
+            flash(f"No valid sales found for the month {formatted_month}-{year}.", "warning")
+            return redirect(url_for('dashboard'))
 
-    return render_template('invoice_professional.html', batch=batch)
+        # Items ko Name aur Price ke hisaab se group karna taake PDF saaf lagay
+        item_map = {}
+        total_ht_calculated = 0
+        
+        for row in valid_items:
+            name = row['item_name']
+            qty = row['quantity_sold']
+            price_ttc = row['cost_mad']
+            price_ht = price_ttc / 1.20
+            
+            key = f"{name}_{price_ttc:.2f}"
+            
+            if key in item_map:
+                item_map[key]['qty'] += qty
+                item_map[key]['total_ht'] += (qty * price_ht)
+            else:
+                item_map[key] = {
+                    'name': name,
+                    'qty': qty,
+                    'price_ht': price_ht,
+                    'total_ht': (qty * price_ht)
+                }
+            
+            total_ht_calculated += (qty * price_ht)
+
+        # PDF Template ke liye list banayen
+        formatted_items = []
+        for data in item_map.values():
+            formatted_items.append({
+                'item_name': data['name'],
+                'quantity_sold': data['qty'],
+                'cost_mad': data['price_ht'], 
+                'total_mad': data['total_ht']
+            })
+
+        # Exact TTC aur TVA calculate karein
+        total_ttc_calculated = total_ht_calculated * 1.20
+        tva_calculated = total_ttc_calculated - total_ht_calculated
+
+        batch = {
+            'ref_number': f"REP-{year}-{formatted_month}",
+            'client_name': f"Rapport Mensuel ({formatted_month}/{year})",
+            'items': formatted_items,
+            'total_ht': round(total_ht_calculated, 2),
+            'tva': round(tva_calculated, 2),
+            'total_ttc': round(total_ttc_calculated, 2),
+            'date': datetime.now().strftime("%d-%m-%Y"),
+            'is_report': True 
+        }
+
+        return render_template('invoice_professional.html', batch=batch)
+        
+    except Exception as e:
+        print(f"MONTHLY REPORT ERROR: {e}")
+        return f"Error generating monthly report: {e}", 500
 @app.route('/reconciliation', methods=['GET', 'POST'])
 @login_required
 def reconciliation():
@@ -1249,6 +1498,8 @@ def add_manual_stock():
     
     # Build batch payload compatible with existing stock-save function.
     # USD price remains 0.0 because this is a local manual entry path.
+    # Build batch payload compatible with existing stock-save function.
+    # USD price remains 0.0 because this is a local manual entry path.
     results = [{
         'name': name, 
         'quantity': qty, 
@@ -1256,7 +1507,11 @@ def add_manual_stock():
         'cost_mad': final_cost_with_margin  # Persist the margin-adjusted MAD cost.
     }]
     
-    database.save_stock_batch(results)
+    # 🔥 THE FIX: Manual entry ke liye bhi ek Container (Batch) generate karein
+    batch_name = f"MANUAL ENTRY ({datetime.now().strftime('%d %b %Y')})"
+    batch_id = database.create_new_batch(batch_name)
+    
+    database.save_stock_batch(results, batch_id)
     
     return redirect(url_for('dashboard'))
 @app.route('/quick_bank_scan', methods=['POST'])
@@ -1354,7 +1609,7 @@ def get_next_invoice_number():
     # Output format: FAC-YYYY-MM-SEQ (e.g., FAC-2026-03-001).
     return f"FAC-{now.strftime('%Y-%m')}-{str(count + 1).zfill(3)}"
 
-@app.route('/view_invoice/<inv_no>')
+@app.route('/view_invoice/<path:inv_no>')
 @login_required
 def view_invoice(inv_no):
     conn = database.get_db_connection()
@@ -1492,21 +1747,33 @@ def confirm_bulk_bank_entries():
     try:
         dates = request.form.getlist('dates[]')
         descriptions = request.form.getlist('descriptions[]')
+        original_descriptions = request.form.getlist('original_descriptions[]') # 🔥 NEW: Catch Original Description
         amounts = request.form.getlist('amounts[]')
         types = request.form.getlist('types[]')
 
         conn = database.get_db_connection()
-        for d, desc, amt, t in zip(dates, descriptions, amounts, types):
+        
+        # 🔥 GET TRACKING NUMBER: Har nayi entry ko unique ID dena
+        trx_row = conn.execute("SELECT value FROM settings WHERE key = 'last_trx_id'").fetchone()
+        current_trx_id = int(trx_row['value']) if trx_row else 1456 
+
+        for d, desc, orig_desc, amt, t in zip(dates, descriptions, original_descriptions, amounts, types):
+            current_trx_id += 1
+            internal_id = f"TRX-{current_trx_id}"
+            
             conn.execute('''
-                INSERT INTO bank_operations (operation_date, amount, description, type, status) 
-                VALUES (?, ?, ?, ?, 'UNMATCHED')
-            ''', (d, amt, desc.upper(), t))
+                INSERT INTO bank_operations (operation_date, amount, description, original_description, internal_id, type, status) 
+                VALUES (?, ?, ?, ?, ?, ?, 'UNMATCHED')
+            ''', (d, amt, desc.upper(), orig_desc, internal_id, t))
+        
+        # Save last Tracking ID
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_trx_id', ?)", (str(current_trx_id),))
         
         conn.commit()
         conn.close()
 
         flash(f"Successfully saved {len(dates)} entries!", "success")
-        return redirect(url_for('reconciliation')) # Ab seedha reconciliation par jayein match karne
+        return redirect(url_for('reconciliation'))
     except Exception as e:
         return f"Error: {e}"
 
@@ -1521,14 +1788,26 @@ def add_manual_bank_entry():
         op_type = request.form.get('type', 'TRANSFER')
         
         conn = database.get_db_connection()
+        
+        # 🔥 THE FIX: Generate NEW Internal ID for manual entry
+        trx_row = conn.execute("SELECT value FROM settings WHERE key = 'last_trx_id'").fetchone()
+        current_trx_id = int(trx_row['value']) if trx_row else 1456 
+        current_trx_id += 1
+        new_internal_id = f"TRX-{current_trx_id}"
+
+        # Save with Internal ID
         conn.execute('''
-            INSERT INTO bank_operations (operation_date, amount, description, type, status) 
-            VALUES (?, ?, ?, ?, 'UNMATCHED')
-        ''', (date, amt, desc, op_type))
+            INSERT INTO bank_operations (operation_date, amount, description, type, internal_id, status) 
+            VALUES (?, ?, ?, ?, ?, 'UNMATCHED')
+        ''', (date, amt, desc, op_type, new_internal_id))
+        
+        # Update settings with new last ID
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_trx_id', ?)", (str(current_trx_id),))
+        
         conn.commit()
         conn.close()
         
-        flash("Manual Bank Entry added successfully!", "success")
+        flash(f"Manual Entry created with ID: {new_internal_id}", "success")
     except Exception as e:
         flash(f"Error adding manual entry: {str(e)}", "danger")
         
@@ -1563,5 +1842,218 @@ def delete_operation(op_id):
     
     # 🔥 FIX: Jis page se delete kiya, wahin wapas jao
     return redirect(request.referrer or url_for('reconciliation'))
+
+@app.route('/update_bank_entry_name/<int:op_id>', methods=['POST'])
+@login_required
+def update_bank_entry_name(op_id):
+    new_name = request.form.get('new_name', '').strip().upper()
+    if new_name:
+        conn = database.get_db_connection()
+        conn.execute('UPDATE bank_operations SET description = ? WHERE id = ?', (new_name, op_id))
+        conn.commit()
+        conn.close()
+        flash("Client name successfully assigned to the transaction!", "success")
+    return redirect(url_for('reconciliation'))
+
+@app.route('/bulk_generate_invoices', methods=['POST'])
+@login_required
+def bulk_generate_invoices():
+    op_ids = request.form.getlist('op_ids[]')
+    
+    if not op_ids:
+        flash("No entries selected for mass generation.", "warning")
+        return redirect(url_for('reconciliation'))
+
+    # 🔥 ACTIVE CONNECTION
+    conn = database.get_db_connection()
+    conn.row_factory = sqlite3.Row 
+    
+    try:
+        # =========================================================
+        # 🔥 NEW: PRE-FLIGHT GLOBAL STOCK CHECK (THE ALL-OR-NOTHING GUARD)
+        # =========================================================
+        total_required_stock_amt = 0.0
+        
+        # 1. Pehle dekho ke required amount kitni hai (Sirf un checks ki jinhe stock chahiye)
+        for op_id in op_ids:
+            op_row = conn.execute("SELECT amount FROM bank_operations WHERE id = ? AND status = 'UNMATCHED'", (op_id,)).fetchone()
+            if op_row:
+                amt = op_row['amount']
+                # Agar yeh kisi pending scanned check se match hota hai, toh isko stock nahi chahiye
+                matching_check = conn.execute("SELECT id FROM scanned_checks WHERE amount = ? AND status = 'PENDING' LIMIT 1", (amt,)).fetchone()
+                if not matching_check:
+                    total_required_stock_amt += amt
+
+        # 2. Phir dekho ke Godown mein total maal kitna hai
+        stock_total_row = conn.execute("SELECT SUM(quantity * cost_mad) as total_val FROM stock WHERE quantity > 0.001").fetchone()
+        total_godown_value = stock_total_row['total_val'] if stock_total_row and stock_total_row['total_val'] else 0.0
+        
+        # 3. Agar demand supply se zyada hai, toh wahin Block kar do!
+        if total_required_stock_amt > total_godown_value:
+            if abs(total_required_stock_amt - total_godown_value) > 10.0:
+                flash(f"🚨 MASS GENERATE BLOCKED! You selected {round(total_required_stock_amt, 2)} DH, but Godown only has {round(total_godown_value, 2)} DH. Please uncheck some entries.", "danger")
+                conn.close()
+                return redirect(url_for('reconciliation'))
+        # =========================================================
+
+        success_count = 0
+        success_checks = 0 
+        failed_entries = []
+        invoice_counters = {}
+        total_money_processed = 0.0  
+
+        for op_id in op_ids:
+            op_row = conn.execute("SELECT * FROM bank_operations WHERE id = ? AND status = 'UNMATCHED'", (op_id,)).fetchone()
+            if not op_row:
+                continue
+            
+            op = dict(op_row)
+            amt = op['amount']
+            desc = op['description']
+            date = op['operation_date']
+            master_internal_id = op.get('internal_id', f'TRX-{op_id}')
+
+            # 🌟 AUTO-MATCH CHECK
+            matching_check = conn.execute("""
+                SELECT id FROM scanned_checks 
+                WHERE amount = ? AND status = 'PENDING' 
+                LIMIT 1
+            """, (amt,)).fetchone()
+
+            if matching_check:
+                chk_id = matching_check['id']
+                conn.execute("UPDATE scanned_checks SET status = 'MATCHED', internal_id = ? WHERE id = ?", (master_internal_id, chk_id))
+                conn.execute("UPDATE bank_operations SET status = 'MATCHED' WHERE id = ?", (op_id,))
+                success_checks += 1
+                total_money_processed += amt
+                continue 
+
+            # =========================================================
+            # 🔥 THE DIRECT DB BULLDOZER (NO MORE SILENT ERRORS)
+            # =========================================================
+            stock_rows = conn.execute("""
+                SELECT id as stock_id,
+                       TRIM(UPPER(name)) as name, 
+                       quantity, 
+                       price_usd, 
+                       cost_mad,
+                       batch_id
+                FROM stock 
+                WHERE quantity > 0.001
+                ORDER BY COALESCE(batch_id, 0) ASC, id ASC
+            """).fetchall()
+            
+            available_stock = [dict(row) for row in stock_rows]
+            
+            total_real_stock_value = sum(s['quantity'] * s['cost_mad'] for s in available_stock)
+            
+            if amt > total_real_stock_value:
+                if abs(amt - total_real_stock_value) < 10.0:
+                    amt = total_real_stock_value
+                else:
+                    failed_entries.append(f"{desc} (Bank Check: {amt} DH, Godown Only Has: {round(total_real_stock_value, 2)} DH)")
+                    continue
+
+            remaining_to_fulfill = amt
+            op_splits = []
+            current_chunk_items = []
+            current_chunk_total = 0.0
+            CHUNK_LIMIT = 19500.0
+
+            for s in available_stock:
+                if remaining_to_fulfill <= 0.01:
+                    break
+                
+                item_val = s['cost_mad']
+                if item_val <= 0: continue
+                
+                max_value = s['quantity'] * item_val
+                
+                if max_value <= remaining_to_fulfill:
+                    take_qty = s['quantity']
+                else:
+                    take_qty = remaining_to_fulfill / item_val
+                
+                item_qty_left = take_qty
+                while item_qty_left > 0.0001:
+                    space_in_chunk = CHUNK_LIMIT - current_chunk_total
+                    if space_in_chunk <= 0.01:
+                        op_splits.append({'amount': current_chunk_total, 'items': current_chunk_items, 'final_ttc': current_chunk_total})
+                        current_chunk_items = []
+                        current_chunk_total = 0.0
+                        space_in_chunk = CHUNK_LIMIT
+                    
+                    value_of_left = item_qty_left * item_val
+                    
+                    if value_of_left <= space_in_chunk:
+                        current_chunk_items.append({'stock_id': s['stock_id'], 'name': s['name'], 'qty': item_qty_left, 'price_ttc': item_val, 'price_usd': s['price_usd']})
+                        current_chunk_total += value_of_left
+                        item_qty_left = 0
+                    else:
+                        qty_to_fit = space_in_chunk / item_val
+                        current_chunk_items.append({'stock_id': s['stock_id'], 'name': s['name'], 'qty': qty_to_fit, 'price_ttc': item_val, 'price_usd': s['price_usd']})
+                        current_chunk_total += space_in_chunk
+                        item_qty_left -= qty_to_fit
+                
+                remaining_to_fulfill -= (take_qty * item_val)
+            
+            if current_chunk_items:
+                op_splits.append({'amount': current_chunk_total, 'items': current_chunk_items, 'final_ttc': current_chunk_total})
+
+            if remaining_to_fulfill > 0.5:
+                failed_entries.append(f"{desc} (Ran out of stock midway! Short by {round(remaining_to_fulfill, 2)} DH)")
+                continue
+
+            # =========================================================
+            # 🌟 Save Invoices & DIRECTLY Deduct Real Stock
+            # =========================================================
+            for index, split in enumerate(op_splits):
+                year_month = date[:7].replace('-', '/')
+                prefix = f"FA {year_month}"
+                
+                if prefix not in invoice_counters:
+                    last_inv = conn.execute("SELECT invoice_number FROM invoices WHERE invoice_number LIKE ? ORDER BY id DESC LIMIT 1", (f"{prefix}-%",)).fetchone()
+                    invoice_counters[prefix] = int(last_inv['invoice_number'].split('-')[-1]) if last_inv else 0
+                
+                invoice_counters[prefix] += 1
+                inv_no = f"{prefix}-{str(invoice_counters[prefix]).zfill(3)}"
+                
+                conn.execute("""
+                    INSERT INTO invoices (invoice_number, client_name, total_ttc, created_date, status, 
+                                        bank_operation_id, part_no, total_parts, internal_id) 
+                    VALUES (?, ?, ?, ?, 'PAID', ?, ?, ?, ?)
+                """, (inv_no, desc, split['final_ttc'], date, op_id, index+1, len(op_splits), master_internal_id))
+
+                for item in split['items']:
+                    conn.execute('''INSERT INTO sales (transaction_id, item_id, item_name, quantity_sold, cost_mad, price_usd, sale_date) 
+                                    VALUES (?, ?, ?, ?, ?, ?, datetime('now'))''', 
+                                 (inv_no, item['stock_id'], item['name'], item['qty'], item['price_ttc'], item['price_usd']))
+                    
+                    conn.execute('UPDATE stock SET quantity = quantity - ? WHERE id = ?', (item['qty'], item['stock_id']))
+
+            conn.execute("UPDATE bank_operations SET status = 'MATCHED' WHERE id = ?", (op_id,))
+            conn.execute("DELETE FROM stock WHERE quantity <= 0.001")
+            success_count += 1
+            total_money_processed += amt
+            
+        conn.commit()
+        
+        if success_count > 0 or success_checks > 0:
+            flash(f"Success! Processed {round(total_money_processed, 2)} DH. Made {success_count} Invoices.", "success")
+        if failed_entries:
+            flash(f"System Blocked: {', '.join(failed_entries[:2])}", "danger")
+
+        return redirect(url_for('dashboard'))
+
+    except Exception as e:
+        if conn: conn.rollback()
+        print(f"CRITICAL BULK ERROR: {e}")
+        flash(f"System Error: {str(e)}", "danger")
+        return redirect(url_for('reconciliation'))
+
+    finally:
+        if conn: conn.close()
+
+
 if __name__ == '__main__':
         app.run(debug=True, port=5000)

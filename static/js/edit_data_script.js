@@ -114,37 +114,52 @@ function addRow() {
     validateRow(row); 
 }
 function updateCalculatedSum() {
+    // 1. Items ka sum nikalna
     let itemTotals = document.querySelectorAll('.total-input');
     let itemsSum = 0;
-    itemTotals.forEach(input => itemsSum += parseFloat(input.value || 0));
+    itemTotals.forEach(input => {
+        itemsSum += parseFloat(input.value || 0);
+    });
 
-    // 1. Inputs se Extra Costs uthayen
-    let freight = parseFloat(document.querySelector('input[name="freight_a"]').value || 0);
-    let logistics = parseFloat(document.querySelector('input[name="logistics_b"]').value || 0);
-    let customs = parseFloat(document.querySelector('input[name="douane_c"]').value || 0);
-    
-    let tva = parseFloat(document.querySelector('input[name="tva"]').value || 0);
-    let otherTaxes = parseFloat(document.querySelector('input[name="other_taxes"]').value || 0);
+    // 2. Inputs se Extra Costs uthana (Safe tareeqe se taake JS crash na ho)
+    let freightInput = document.querySelector('input[name="freight_a"]');
+    let logisticsInput = document.querySelector('input[name="logistics_b"]');
+    let customsInput = document.querySelector('input[name="douane_c"]');
+    let tvaInput = document.querySelector('input[name="tva"]');
+    let otherTaxesInput = document.querySelector('input[name="other_taxes"]');
 
-    // 💡 Tip: Agar Freight USD mein hai toh display ke liye convert kar sakte hain (optional)
-    // Filhal hum simple addition kar rahe hain reconciliation ke liye
+    let freight = freightInput ? parseFloat(freightInput.value || 0) : 0;
+    let logistics = logisticsInput ? parseFloat(logisticsInput.value || 0) : 0;
+    let customs = customsInput ? parseFloat(customsInput.value || 0) : 0;
+    let tva = tvaInput ? parseFloat(tvaInput.value || 0) : 0;
+    let otherTaxes = otherTaxesInput ? parseFloat(otherTaxesInput.value || 0) : 0;
+
+    // 3. Final Sum Calculation
     let finalSum = itemsSum + freight + logistics + customs + tva + otherTaxes;
     
-    document.getElementById('calc-sum').innerText = finalSum.toFixed(2) + " DH";
+    let calcSumElement = document.getElementById('calc-sum');
+    if (calcSumElement) {
+        calcSumElement.innerText = finalSum.toFixed(2) + " USD";
+    }
 
-    // 🚀 RECONCILIATION: AI Grand Total se match karein
+    // 4. 🚀 RECONCILIATION: AI Grand Total se match karein
     let aiTotalElement = document.getElementById('ai-grand-total');
-    if (aiTotalElement) {
+    let errorWarningElement = document.getElementById('error-warning');
+
+    if (aiTotalElement && calcSumElement) {
         let aiTotal = parseFloat(aiTotalElement.innerText) || 0;
         
-        // Agar farq 0.5 se zyada hai toh Red, warna Green
+        // Agar farq 0.5 se zyada hai toh Red (Danger), warna Green (Success)
         if (Math.abs(finalSum - aiTotal) > 0.5) {
-            document.getElementById('calc-sum').classList.replace('text-success', 'text-danger');
-            document.getElementById('error-warning').style.display = 'block';
+            // 🔥 BUG FIX: Sahi tareeqe se classes remove aur add ki hain
+            calcSumElement.classList.remove('text-success');
+            calcSumElement.classList.add('text-danger');
+            if (errorWarningElement) errorWarningElement.style.display = 'block';
         } else {
-            document.getElementById('calc-sum').classList.replace('text-success', 'text-danger'); // reset classes
-            document.getElementById('calc-sum').classList.add('text-success');
-            document.getElementById('error-warning').style.display = 'none';
+            // 🔥 BUG FIX: Yahan red ko hata kar wapas green karna hai
+            calcSumElement.classList.remove('text-danger');
+            calcSumElement.classList.add('text-success');
+            if (errorWarningElement) errorWarningElement.style.display = 'none';
         }
     }
 }

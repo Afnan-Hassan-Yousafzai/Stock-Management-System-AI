@@ -49,40 +49,97 @@
                     <div class="tab-content" id="inboxTabsContent">
                         
                         <div class="tab-pane fade show active" id="bank-pane" role="tabpanel" tabindex="0">
-                            <div class="input-group mb-3 shadow-sm">
-                                <span class="input-group-text bg-white border-end-0"><i class="bi bi-search text-muted"></i></span>
-                                <input type="text" id="liveSearchBank" class="form-control border-start-0 border-end-0 bg-white" placeholder="Search by Name, Amount or Date...">
-                                <span class="input-group-text bg-white border-start-0 text-muted small" id="bankCount">{{ unmatched_ops|length }} items</span>
-                            </div>
+                                <div class="input-group mb-3 shadow-sm">
+                                    <span class="input-group-text bg-white border-end-0"><i class="bi bi-search text-muted"></i></span>
+                                    <input type="text" id="liveSearchBank" class="form-control border-start-0 border-end-0 bg-white" placeholder="Search by Name, Amount or Date...">
+                                    <span class="input-group-text bg-white border-start-0 text-muted small" id="bankCount">{{ unmatched_ops|length }} items</span>
+                                </div>
 
-                            {% if unmatched_ops %}
-                                <div class="list-group list-group-flush gap-2" id="bankList">
-                                {% for op in unmatched_ops %}
-                                    <div class="list-group-item border-0 rounded-3 shadow-sm p-3 mb-2 transition-hover d-flex justify-content-between align-items-center bank-item" data-search="{{ op.description|lower }} {{ op.amount }} {{ op.operation_date }}" style="border-left: 4px solid #3b82f6 !important;">
-                                        <div class="flex-grow-1" style="cursor: pointer;" onclick="triggerAction('{{ op.description }}', '{{ op.amount }}', '{{ op.operation_date }}')">
-                                            <div class="d-flex justify-content-between align-items-start mb-2">
-                                                <div class="fw-bold text-dark text-truncate" style="max-width: 170px;">{{ op.description }}</div>
-                                                <div class="badge bg-primary bg-opacity-10 text-primary rounded-pill small">{{ op.type | default('TRANSFER') }}</div>
+                                {% if unmatched_ops %}
+                                <div class="d-flex justify-content-between align-items-center mb-3 p-2 bg-white rounded-3 shadow-sm border border-light">
+                                    <div class="form-check ms-2 custom-checkbox">
+                                        <input class="form-check-input border-secondary fs-5" type="checkbox" id="selectAllBulk" onchange="toggleAllBulk(this)">
+                                        <label class="form-check-label fw-bold mt-1 ms-1 text-dark" for="selectAllBulk" style="cursor: pointer;">Select All</label>
+                                    </div>
+                                    <button type="button" class="btn btn-success fw-bolder shadow-sm px-4 rounded-pill transition-hover" id="bulkGenerateBtn" onclick="submitBulkGenerate()" disabled>
+                                        <i class="bi bi-cpu me-1"></i> Mass Generate <span id="bulkCountBadge" class="badge bg-white text-success ms-1" style="display:none;">0</span>
+                                    </button>
+                                </div>
+                                
+                                <form id="bulkGenerateForm" action="/bulk_generate_invoices" method="POST">
+                                    <div class="list-group list-group-flush gap-2" id="bankList">
+                                    {% for op in unmatched_ops %}
+                                    
+                                    {# --- 🔥 CRITICAL FIX: Removed inline styles, using CSS Classes instead --- #}
+                                    {% set desc_clean = (op.description or '')|string|trim %}
+                                    {% set is_nameless = (desc_clean == '') or (desc_clean == 'UNKNOWN') or desc_clean.isdigit() %}
+
+                                    <div class="list-group-item border-0 rounded-3 shadow-sm p-3 mb-2 transition-hover d-flex justify-content-between align-items-center bank-item {% if is_nameless %}nameless-entry{% else %}named-entry{% endif %}" 
+                                        data-search="{{ desc_clean|lower }} {{ op.amount }} {{ op.operation_date }} {{ op.internal_id|lower }}">
+                                            
+                                            <div class="d-flex align-items-center me-3">
+                                                <input class="form-check-input bulk-check border-secondary fs-4 shadow-sm" type="checkbox" name="op_ids[]" value="{{ op.id }}" 
+                                                    {% if is_nameless %}disabled title="Please assign a name first"{% endif %}
+                                                    onchange="toggleBulkButton(event)" onclick="event.stopPropagation()">
                                             </div>
-                                            <div class="text-muted small"><i class="bi bi-calendar3 me-1"></i>{{ op.operation_date }}</div>
-                                            <div class="fw-bolder text-success fs-5">{{ op.amount }} <span class="fs-6 text-muted">DH</span></div>
-                                        </div>
-                                        <div class="ms-2 ps-2 border-start d-flex align-items-center">
-                                            <form action="/delete_operation/{{ op.id }}" method="POST" class="m-0" onsubmit="confirmDelete(event, this, 'Bank Entry');">
-                                                <button type="submit" class="btn btn-light text-danger p-2 rounded-circle hover-danger" title="Delete Entry">
+
+                                            <div class="flex-grow-1" style="cursor: pointer;" data-desc="{{ op.description }}" data-amt="{{ op.amount }}" data-date="{{ op.operation_date }}" onclick="triggerAction(this.dataset.desc, this.dataset.amt, this.dataset.date)">
+                                                <div class="d-flex justify-content-between align-items-start mb-1">
+                                                    <div class="d-flex align-items-center flex-wrap gap-1">
+                                                        <span class="badge bg-dark text-white rounded-pill small me-1" style="font-size: 0.7rem;"><i class="bi bi-hash"></i>{{ op.internal_id | default('NEW') }}</span>
+                                                        
+                                                        {# --- 🔥 RED WARNING BADGE FOR NAMELESS --- #}
+                                                        {% if is_nameless %}
+                                                            <span class="badge bg-danger text-white rounded-pill small animate__animated animate__pulse animate__infinite" style="font-size: 0.65rem;">
+                                                                <i class="bi bi-person-x-fill me-1"></i>NAME REQUIRED
+                                                            </span>
+                                                        {% endif %}
+
+                                                        <div class="fw-bold {{ 'text-danger' if is_nameless else 'text-dark' }} text-truncate desc-text" style="max-width: 150px;">
+                                                            {{ op.description }}
+                                                        </div>
+                                                    </div>
+                                                    <div class="badge bg-primary bg-opacity-10 text-primary rounded-pill small">{{ op.type | default('TRANSFER') }}</div>
+                                                </div>
+                                                
+                                                {# --- 🔥 HINT TEXT --- #}
+                                                {% if is_nameless %}
+                                                    <div class="small text-danger fw-bold mb-2" style="font-size: 0.7rem;">
+                                                        <i class="bi bi-arrow-right-short"></i> This is a check reference. Click the blue icon to assign a name.
+                                                    </div>
+                                                {% endif %}
+
+                                                <div class="small text-muted p-1 mb-2 rounded" style="font-size: 0.75rem; background-color: rgba(0,0,0,0.03); border-left: 3px solid #94a3b8;">
+                                                    <i class="bi bi-info-circle me-1"></i><strong>Original:</strong> {{ op.original_description | default(op.description) }}
+                                                </div>
+
+                                                <div class="d-flex justify-content-between align-items-end">
+                                                    <div class="text-muted small"><i class="bi bi-calendar3 me-1"></i>{{ op.operation_date }}</div>
+                                                    <div class="fw-bolder text-success fs-5">{{ op.amount }} <span class="fs-6 text-muted">DH</span></div>
+                                                </div>
+                                            </div>
+                                            
+                                            <div class="ms-2 ps-2 border-start d-flex flex-column gap-2 align-items-center justify-content-center">
+                                                {# --- Assign Name Button --- #}
+                                                <button type="button" class="btn {{ 'btn-primary text-white shadow' if is_nameless else 'btn-light text-primary' }} p-2 rounded-circle hover-elevate" 
+                                                        title="Assign / Edit Client Name" data-op-id="{{ op.id }}" data-op-description="{{ op.description }}" onclick="assignClientName(this.dataset.opId, this.dataset.opDescription, event)">
+                                                    <i class="bi bi-person-fill-add"></i>
+                                                </button>
+
+                                                <button type="button" class="btn btn-light text-danger p-2 rounded-circle hover-danger" title="Delete Entry" onclick="confirmDelete(event, '{{ op.id }}', 'Bank Entry')">
                                                     <i class="bi bi-trash3-fill"></i>
                                                 </button>
-                                            </form>
+                                            </div>
                                         </div>
+                                    {% endfor %}
                                     </div>
-                                {% endfor %}
-                                </div>
-                            {% else %}
-                                <div class="text-center py-5">
-                                    <div class="bg-success bg-opacity-10 text-success d-inline-flex p-3 rounded-circle mb-3"><i class="bi bi-check2-all fs-2"></i></div>
-                                    <h6 class="fw-bold text-dark">No Pending Bank Entries!</h6>
-                                </div>
-                            {% endif %}
+                                </form>
+                                {% else %}
+                                    <div class="text-center py-5">
+                                        <div class="bg-success bg-opacity-10 text-success d-inline-flex p-3 rounded-circle mb-3"><i class="bi bi-check2-all fs-2"></i></div>
+                                        <h6 class="fw-bold text-dark">No Pending Bank Entries!</h6>
+                                    </div>
+                                {% endif %}
                         </div>
 
                         <div class="tab-pane fade" id="checks-pane" role="tabpanel" tabindex="0">
@@ -113,14 +170,14 @@
                                             <div class="text-end d-flex align-items-center">
                                                 <div class="fw-900 fs-5 me-3 text-warning">{{ chk.amount }} <span class="fs-6 text-muted">DH</span></div>
                                                 
-                                                <form action="/delete_check/{{ chk.id }}" method="POST" class="m-0" onsubmit="confirmDelete(event, this, 'Scanned Check');">
-                                                    <button type="submit" class="btn btn-light text-danger p-2 rounded-circle hover-danger" title="Delete Check">
+                                                <form action="/delete_check/{{ chk.id }}" method="POST" class="m-0">
+                                                    <button type="button" class="btn btn-light text-danger p-2 rounded-circle hover-danger" title="Delete Check" onclick="confirmDelete(event, '{{ chk.id }}', 'Scanned Check', this.closest('form'))">
                                                         <i class="bi bi-trash3-fill"></i>
                                                     </button>
                                                 </form>
                                             </div>
                                         </div>
-                                        </div>
+                                    </div>
                                 {% endfor %}
                                 </div>
                             {% else %}
@@ -342,27 +399,107 @@
     .hover-elevate:hover { transform: translateY(-3px); box-shadow: 0 10px 20px rgba(0,0,0,0.08) !important; }
     .hover-danger:hover { background-color: #fee2e2 !important; color: #dc2626 !important; }
     [data-status="PENDING"] { border-left-color: #f59e0b !important; }
+
+    /* 🔥 NEW: Saari styling classes yahan hain taake koi HTML/Jinja error na aye */
+    .named-entry {
+        border-left: 5px solid #3b82f6 !important;
+        background-color: #ffffff;
+    }
+    .nameless-entry {
+        border-left: 5px solid #ef4444 !important;
+        background-color: #fff5f5;
+    }
 </style>
 
 <script>
-    // 🔥 Cleaned Up Smart Live Search (Only for pending checks now)
-    const searchInput = document.getElementById('liveSearchCheck');
+    // 🔥 NEW: Disable checkboxes for entries without names (Checks) on page load
+    document.addEventListener('DOMContentLoaded', () => {
+        document.querySelectorAll('.bank-item').forEach(item => {
+            const descText = item.querySelector('.desc-text').innerText.trim().toUpperCase();
+            const checkbox = item.querySelector('.bulk-check');
+            if(checkbox && (/^\d+$/.test(descText) || descText === 'UNKNOWN' || descText === '')) {
+                checkbox.disabled = true;
+                checkbox.title = "Client Name Required for Auto-Generation";
+                checkbox.classList.add('opacity-50');
+            }
+        });
+    });
 
-    function applyCheckFilters() {
-        const text = searchInput.value.toLowerCase();
+    // 🔥 NEW: Toggle Bulk Button state and badge
+    function toggleBulkButton(event) {
+        if(event) event.stopPropagation();
+        const checkedBoxes = document.querySelectorAll('.bulk-check:checked');
+        const btn = document.getElementById('bulkGenerateBtn');
+        const badge = document.getElementById('bulkCountBadge');
         
-        document.querySelectorAll('.check-item').forEach(item => {
-            const matchesSearch = item.getAttribute('data-search').includes(text);
-            if (matchesSearch) {
-                item.classList.remove('d-none');
-            } else {
-                item.classList.add('d-none');
+        if (checkedBoxes.length > 0) {
+            btn.disabled = false;
+            badge.innerText = checkedBoxes.length;
+            badge.style.display = 'inline-block';
+        } else {
+            btn.disabled = true;
+            badge.style.display = 'none';
+        }
+    }
+
+    // 🔥 NEW: Select All Logic
+    function toggleAllBulk(source) {
+        const checkboxes = document.querySelectorAll('.bulk-check:not(:disabled)');
+        checkboxes.forEach(cb => {
+            // Only check visible ones (respecting search filter)
+            if(!cb.closest('.bank-item').classList.contains('d-none')) {
+                cb.checked = source.checked;
+            }
+        });
+        toggleBulkButton();
+    }
+
+    // 🔥 NEW: Submit Bulk Generation with confirmation
+    function submitBulkGenerate() {
+        const count = document.querySelectorAll('.bulk-check:checked').length;
+        Swal.fire({
+            title: 'Mass Generate Invoices?',
+            text: `You are about to auto-generate invoices and liquidate stock for ${count} selected transactions.`,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#10b981',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: '<i class="bi bi-cpu me-1"></i> Yes, Run Engine!',
+            customClass: { popup: 'rounded-4' }
+        }).then((result) => {
+            if (result.isConfirmed) {
+                Swal.fire({
+                    title: 'Processing Engine...',
+                    text: 'Allocating stock and generating invoices...',
+                    allowOutsideClick: false,
+                    didOpen: () => { Swal.showLoading(); }
+                });
+                document.getElementById('bulkGenerateForm').submit();
             }
         });
     }
 
-    if (searchInput) {
-        searchInput.addEventListener('input', applyCheckFilters);
+    const searchInput = document.getElementById('liveSearchCheck');
+
+    function applyCheckFilters() {
+        const text = searchInput.value.toLowerCase();
+        document.querySelectorAll('.check-item').forEach(item => {
+            const matchesSearch = item.getAttribute('data-search').includes(text);
+            item.classList.toggle('d-none', !matchesSearch);
+        });
+    }
+
+    if (searchInput) searchInput.addEventListener('input', applyCheckFilters);
+
+    const bankSearchInput = document.getElementById('liveSearchBank');
+    if(bankSearchInput) {
+        bankSearchInput.addEventListener('input', function() {
+            const text = this.value.toLowerCase();
+            document.querySelectorAll('.bank-item').forEach(item => {
+                const matchesSearch = item.getAttribute('data-search').includes(text);
+                item.classList.toggle('d-none', !matchesSearch);
+            });
+        });
     }
 
     function triggerAction(desc, amt, date) {
@@ -372,8 +509,43 @@
         document.getElementById('actionForm').submit();
     }
     
-    function confirmDelete(event, form, typeName) {
-        event.preventDefault(); 
+    function assignClientName(opId, currentName, event) {
+        event.stopPropagation();
+
+        Swal.fire({
+            title: 'Assign Client Name',
+            text: "Please enter the client's actual name for this transaction.",
+            input: 'text',
+            inputValue: currentName,
+            icon: 'info',
+            showCancelButton: true,
+            confirmButtonColor: '#10b981',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: 'Save Name',
+            customClass: { popup: 'rounded-4' },
+            inputValidator: (value) => {
+                if (!value) return 'Client name cannot be empty!';
+            }
+        }).then((result) => {
+            if (result.isConfirmed) {
+                let form = document.createElement('form');
+                form.method = 'POST';
+                form.action = '/update_bank_entry_name/' + opId;
+                
+                let input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = 'new_name';
+                input.value = result.value.toUpperCase();
+                
+                form.appendChild(input);
+                document.body.appendChild(form);
+                form.submit();
+            }
+        });
+    }
+
+    function confirmDelete(event, id, typeName, customForm = null) {
+        if(event) event.stopPropagation(); 
         Swal.fire({
             title: 'Delete ' + typeName + '?',
             text: "This action cannot be undone.",
@@ -382,13 +554,22 @@
             confirmButtonColor: '#ef4444', 
             cancelButtonColor: '#64748b',  
             confirmButtonText: '<i class="bi bi-trash3-fill me-1"></i> Delete',
-            shape: 'rounded-4'
+            customClass: { popup: 'rounded-4' }
         }).then((result) => {
-            if (result.isConfirmed) { form.submit(); }
+            if (result.isConfirmed) { 
+                if(customForm) {
+                    customForm.submit();
+                } else {
+                    let form = document.createElement('form');
+                    form.method = 'POST';
+                    form.action = typeName === 'Bank Entry' ? '/delete_operation/' + id : '/delete_check/' + id;
+                    document.body.appendChild(form);
+                    form.submit();
+                }
+            }
         });
     }
 
-    // Keep QuickScan Code Same
     function performQuickScan(input) {
         if(input.files && input.files[0]) {
             let formData = new FormData();

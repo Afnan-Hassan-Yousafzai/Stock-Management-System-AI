@@ -47,13 +47,18 @@
         </div>
     </div>
     <div class="col-md-3">
-        <div class="card border-0 shadow-sm border-start border-info border-4">
-            <div class="card-body p-3">
-                <h6 class="text-muted small fw-bold text-uppercase mb-1">Exchange Rate</h6>
-                <p class="h4 fw-bold mb-0 text-dark">10.5 <small class="fs-6 text-muted">MAD/USD</small></p>
+    <div class="card shadow-sm border-0 rounded-4">
+        <div class="card-body p-4 d-flex align-items-center">
+            <div class="bg-info bg-opacity-10 text-info p-3 rounded-circle me-3">
+                <i class="bi bi-currency-exchange fs-3"></i>
+            </div>
+            <div>
+                <h6 class="text-muted small fw-bold text-uppercase mb-1">DUM Ex. Rate</h6>
+                <p class="h4 fw-bold mb-0 text-dark">{{ exchange_rate }} <small class="fs-6 text-muted">MAD/USD</small></p>
             </div>
         </div>
     </div>
+</div>
 </div>
 
 <div class="filter-wrapper mb-4 animate-fade">
@@ -122,52 +127,122 @@
     </div>
 </div>
 
-<div class="card shadow-sm border-0 mb-5">
-    <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
-        <h6 class="mb-0 fw-bold"><i class="bi bi-box me-2 text-primary"></i>Stock Visibility</h6>
-        <span class="badge bg-light text-dark border">{{ stock_items|length }} Items</span>
-    </div>
-    <div class="table-scroll-container">
-        <table class="table table-hover align-middle mb-0" style="min-width: 1100px;">
-            <thead class="bg-light">
-                <tr class="bg-light small text-uppercase">
-            <th class="ps-3">Name</th>
-            <th>Quantity</th>
-            <th>Price (USD)</th>
-            <th>Total (USD)</th>
-            <th>Unit Cost (MAD)</th>
-            <th class="text-primary">Total Cost (MAD)</th> 
-            <th class="text-end pe-3">Action</th> 
-        </tr>
-    </thead>
-    <tbody>
-        {% for item in stock_items %}
-        <tr>
-            <td class="ps-3 fw-bold">{{ item.name }}</td>
-            <td>
-                <span class="badge {% if item.quantity < 5 %}bg-warning text-dark{% else %}bg-light text-dark border{% endif %}">
-                    {{ item.quantity }}
-                </span>
-            </td>
-            <td>${{ item.price_usd }}</td>
-            <td class="fw-bold text-muted">${{ (item.quantity * item.price_usd)|round(2) }}</td>
-            <td>{{ item.cost_mad|round(2) }} DH</td>
-            
-            <td class="fw-800 text-primary">
-                {{ (item.quantity * item.cost_mad)|round(2) }} DH
-            </td>
+{% set grouped_stock = {} %}
+{% for item in stock_items %}
+    {% set fname = item.file_name if item.file_name else 'Old / Mixed Stock' %}
+    {% if fname not in grouped_stock %}
+        {% set _ = grouped_stock.update({fname: []}) %}
+    {% endif %}
+    {% set _ = grouped_stock[fname].append(item) %}
+{% endfor %}
 
-            <td class="text-end pe-3">
-                <button data-url="{{ url_for('delete_stock', item_name=item.name) }}"
-                        onclick="modernConfirm(this.dataset.url, 'Delete Product?', 'Remove {{ item.name }} from stock?', '#ef4444')" 
-                        class="btn btn-danger btn-sm shadow-sm px-3">
-                    <i class="bi bi-trash-fill"></i>
+<div class="card shadow-sm border-0 mb-5 rounded-4 overflow-hidden">
+    <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center border-bottom">
+        <h6 class="mb-0 fw-800 text-dark"><i class="bi bi-box me-2 text-primary fs-5"></i>Stock by File/Container</h6>
+        <span class="badge bg-primary text-white rounded-pill">{{ stock_items|length }} Active Items</span>
+    </div>
+
+    <div class="card-body p-0 border-bottom bg-light">
+        <ul class="nav nav-tabs px-3 pt-3 border-0" id="stockTabs" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button class="nav-link active fw-bold text-dark border-0 bg-white shadow-sm me-2 rounded-top-3 px-4 py-2" 
+                        id="all-tab" data-bs-toggle="tab" data-bs-target="#all-stock" type="button" role="tab">
+                    <i class="bi bi-layers-half me-1 text-primary"></i> All Active Stock
                 </button>
-            </td>
-        </tr>
+            </li>
+            
+            {% for file_name, items in grouped_stock.items() %}
+            <li class="nav-item" role="presentation">
+                <button class="nav-link fw-600 text-secondary border-0 me-2 rounded-top-3 px-4 py-2" 
+                        id="tab-{{ loop.index }}" data-bs-toggle="tab" data-bs-target="#content-{{ loop.index }}" type="button" role="tab"
+                        onmouseover="this.classList.add('text-primary', 'bg-white', 'shadow-sm')" 
+                        onmouseout="if(!this.classList.contains('active')) this.classList.remove('text-primary', 'bg-white', 'shadow-sm')">
+                    <i class="bi bi-folder2-open me-1"></i> {{ file_name }}
+                    <span class="badge bg-secondary ms-2" style="font-size:0.6rem;">{{ items|length }}</span>
+                </button>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+
+    <div class="tab-content" id="stockTabsContent">
+        
+        <div class="tab-pane fade show active p-0" id="all-stock" role="tabpanel">
+            <div class="table-scroll-container" style="max-height: 500px; overflow-y: auto;">
+                <table class="table table-hover align-middle mb-0" style="min-width: 1100px;">
+                    <thead class="bg-light sticky-top" style="z-index: 2;">
+                        <tr class="bg-light small text-uppercase fw-800 text-muted border-bottom">
+                            <th class="ps-4 py-3">File / Container</th>
+                            <th class="py-3">Name</th>
+                            <th class="py-3 text-center">Quantity</th>
+                            <th class="py-3">Unit Cost (MAD)</th>
+                            <th class="py-3 text-primary">Total Cost (MAD)</th> 
+                        </tr>
+                    </thead>
+                    <tbody style="background: white;">
+                        {% for item in stock_items %}
+                        <tr>
+                            <td class="ps-4">
+                                <span class="badge bg-light text-dark border"><i class="bi bi-folder-fill text-warning me-1"></i> {{ item.file_name }}</span>
+                            </td>
+                            <td class="fw-bold text-dark">{{ item.name }}</td>
+                            <td class="text-center">
+                                <span class="badge {% if item.quantity < 5 %}bg-warning-subtle text-warning border-warning-subtle{% else %}bg-success-subtle text-success border-success-subtle{% endif %} fs-6 px-3 py-2 rounded-pill">
+                                    {{ item.quantity }}
+                                </span>
+                            </td>
+                            <td class="fw-600 text-muted">{{ "{:,.2f}".format(item.cost_mad) }} DH</td>
+                            <td class="fw-800 text-primary">{{ "{:,.2f}".format(item.quantity * item.cost_mad) }} DH</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        {% for file_name, items in grouped_stock.items() %}
+        <div class="tab-pane fade p-0" id="content-{{ loop.index }}" role="tabpanel">
+            <div class="table-scroll-container" style="max-height: 500px; overflow-y: auto;">
+                <table class="table table-hover align-middle mb-0" style="min-width: 1100px;">
+                    <thead class="bg-light sticky-top" style="z-index: 2;">
+                        <tr class="bg-light small text-uppercase fw-800 text-muted border-bottom">
+                            <th class="ps-4 py-3">Name</th>
+                            <th class="py-3 text-center">Quantity Remaining</th>
+                            <th class="py-3">Unit Cost (MAD)</th>
+                            <th class="py-3 text-primary">Total Value (MAD)</th> 
+                            <th class="pe-4 py-3 text-end">Action</th> 
+                        </tr>
+                    </thead>
+                    <tbody style="background: white;">
+                        {% for item in items %}
+                        <tr>
+                            <td class="ps-4 fw-bold text-dark">{{ item.name }}</td>
+                            <td class="text-center">
+                                <span class="badge {% if item.quantity < 5 %}bg-warning-subtle text-warning border-warning-subtle{% else %}bg-success-subtle text-success border-success-subtle{% endif %} fs-6 px-3 py-2 rounded-pill">
+                                    {{ item.quantity }}
+                                </span>
+                            </td>
+                            <td class="fw-600 text-muted">{{ "{:,.2f}".format(item.cost_mad) }} DH</td>
+                            <td class="fw-800 text-primary">{{ "{:,.2f}".format(item.quantity * item.cost_mad) }} DH</td>
+                            <td class="pe-4 text-end">
+                                <button data-url="{{ url_for('delete_stock', item_name=item.name) }}"
+                                        onclick="modernConfirm(this.dataset.url, 'Delete Product?', 'Remove {{ item.name }} from {{ file_name }}?', '#ef4444')" 
+                                        class="btn btn-sm btn-outline-danger shadow-sm px-3 rounded-pill">
+                                    <i class="bi bi-trash-fill"></i>
+                                </button>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="bg-light border-top p-2 px-4 text-muted small italic">
+                <i class="bi bi-info-circle-fill me-1 text-primary"></i> Viewing independent stock batch: <strong>{{ file_name }}</strong>. 
+                When items here drop to 0, they will auto-archive.
+            </div>
+        </div>
         {% endfor %}
-    </tbody>
-</table>
+
     </div>
 </div>
 
